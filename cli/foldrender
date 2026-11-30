@@ -37,7 +37,7 @@
 
 export LC_ALL=C
 
-FR_CLI_VERSION=0.28.0
+FR_CLI_VERSION=0.29.0
 # The bridge `foldrender bridge` runs (foldrender-bridge.mjs; each released one
 # is served at install/bridge/<its sha256>.mjs): the sha256 of the one this
 # version was made with. A bridge that does not match is not run.
@@ -45,7 +45,7 @@ FR_BRIDGE_SHA256=6b2f5fce09c4c31309dcc2825f3e4d9711cff642fe1e49eb018d636c4d81e05
 # The desk agent `foldrender desk agent` runs (foldrender-desk-agent.mjs; each
 # released one is served at install/desk-agent/<its sha256>.mjs), pinned as
 # the bridge is.
-FR_DESK_AGENT_SHA256=d11cc4a808b5a4f6c804d4ca3ab41d2833f105affb3b77ad7c6b764fbc29053f
+FR_DESK_AGENT_SHA256=f2dac1abe9ee5cfe6b842b52167dfb9740231ce205748e7da8c79a2aa79bf68d
 API="${FOLDRENDER_API:-https://foldrender.dev/artifacts}"
 API="${API%/}"
 MAX_BYTES=5242880
@@ -1273,12 +1273,16 @@ show_account() {
       $1 == "limit" { m = $2 }
       $1 == "renews_at" { r = substr($2, 1, 10) }
       $1 == "ends_at" { e = substr($2, 1, 10) }
+      $1 == "files_used" { fu = $2 }
+      $1 == "files_limit" { fm = $2 }
       END {
         plan = p
         if (r != "") plan = p " plan, renews " r
         else if (e != "") plan = p " plan, ends " e
         else plan = p " plan"
-        printf "signed in as %s (%s), %s of %s pages used\n", l, plan, u, m }' "$TMP/body"
+        extra = ""
+        if (fu != "" && fm != "") extra = ", " fu " of " fm " files"
+        printf "signed in as %s (%s), %s of %s pages used%s\n", l, plan, u, m, extra }' "$TMP/body"
   else
     cat "$TMP/body"
   fi
@@ -7928,6 +7932,524 @@ data_truncated() {
   esac
 }
 
+# --------------------------------------------------------------- shared files
+
+# file_mime NAME: guess a Content-Type from the file's extension.
+file_mime() {
+  local ext
+  case "$1" in
+    *.*) ext="$(lower "${1##*.}")" ;;
+    *) ext="" ;;
+  esac
+  case "$ext" in
+    csv) printf 'text/csv' ;;
+    tsv) printf 'text/tab-separated-values' ;;
+    txt|log) printf 'text/plain' ;;
+    md|markdown) printf 'text/markdown' ;;
+    json) printf 'application/json' ;;
+    jsonl|ndjson) printf 'application/x-ndjson' ;;
+    yaml|yml) printf 'application/yaml' ;;
+    toml) printf 'application/toml' ;;
+    xml) printf 'application/xml' ;;
+    html|htm) printf 'text/html' ;;
+    css) printf 'text/css' ;;
+    js|mjs|cjs) printf 'application/javascript' ;;
+    ts|tsx) printf 'application/typescript' ;;
+    py) printf 'text/x-python' ;;
+    sh|bash|zsh) printf 'application/x-sh' ;;
+    sql) printf 'application/sql' ;;
+    svg) printf 'image/svg+xml' ;;
+    png) printf 'image/png' ;;
+    jpg|jpeg) printf 'image/jpeg' ;;
+    gif) printf 'image/gif' ;;
+    webp) printf 'image/webp' ;;
+    pdf) printf 'application/pdf' ;;
+    zip) printf 'application/zip' ;;
+    gz|gzip) printf 'application/gzip' ;;
+    tar) printf 'application/x-tar' ;;
+    mp4) printf 'video/mp4' ;;
+    mp3) printf 'audio/mpeg' ;;
+    wav) printf 'audio/wav' ;;
+    docx) printf 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ;;
+    xlsx) printf 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ;;
+    pptx) printf 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ;;
+    *) printf 'application/octet-stream' ;;
+  esac
+}
+
+# file_id_from ARG: extract a file id from an id or URL (.../f/<id>[?...]).
+file_id_from() {
+  local s="$1" id
+  s="${s%%#*}"
+  s="${s%%\?*}"
+  s="${s%/}"
+  id="${s##*/}"
+  case "$id" in
+    ''|*[!A-Za-z0-9._-]*) die 2 "bad file id or URL: $1" ;;
+  esac
+  printf '%s' "$id"
+}
+
+# file_token_from ARG: extract ?token=... or &token=... from a link URL, if any.
+file_token_from() {
+  local q
+  case "$1" in
+    *\?*) q="${1#*\?}"; q="${q%%#*}" ;;
+    *) return 0 ;;
+  esac
+  case "&$q&" in
+    *"&token="*)
+      q="${q#*token=}"
+      q="${q%%&*}"
+      printf '%s' "$q" ;;
+  esac
+}
+
+# file_extract_obj BODY_FILE OUT_FILE: extract nested .file object if present,
+# else copy BODY_FILE to OUT_FILE.
+file_extract_obj() {
+  local src="$1" dst="$2"
+  if json_get raw file "$src" > "$dst" 2>/dev/null; then
+    case "$(head -c 1 "$dst")" in
+      '{') return 0 ;;
+    esac
+  fi
+  cp "$src" "$dst"
+}
+
+# file_card_url OBJ_FILE [FALLBACK_ID]: resolve a full card URL from a file
+# JSON object (or top-level response).
+file_card_url() {
+  local f="$1" id="${2:-}" u="" base
+  u="$(json_get str card_url "$f" 2>/dev/null || true)"
+  [ -n "$u" ] || u="$(json_get str url "$f" 2>/dev/null || true)"
+  if [ -z "$u" ] && [ -n "$id" ]; then
+    u="$API/f/$id"
+  fi
+  case "$u" in
+    http://*|https://*) printf '%s' "$u" ;;
+    /artifacts/*)
+      base="${API%/artifacts}"
+      printf '%s%s' "$base" "$u" ;;
+    /*)
+      base="$(printf '%s' "$API" | sed -n 's|^\(https\{0,1\}://[^/]*\).*|\1|p')"
+      printf '%s%s' "${base:-$API}" "$u" ;;
+    *) printf '%s' "$u" ;;
+  esac
+}
+
+fail_files_http() {
+  local msg
+  msg="$(error_text)"
+  case "$STATUS" in
+    401) fail_http ;;
+    403)
+      if grep -qiE 'quota|limit' "$TMP/body"; then
+        die 4 "$msg (more room: foldrender upgrade)"
+      fi
+      fail_http ;;
+    404) die 7 "no such file, or not visible to this account ($msg)" ;;
+    409) die 12 "file already exists ($msg). Pass --overwrite to replace it, or pick another --name/--folder" ;;
+    413) die 5 "file too large ($msg)" ;;
+    *) fail_http ;;
+  esac
+}
+
+# put FILE [--folder F] [--name N] [--visibility V] [--share u1,u2] [--overwrite] [--json]
+cmd_put() {
+  local file="" folder="" name="" visibility="" vis_set="" share="" overwrite="false" as_json=""
+  local raw_bytes sha mime payload upload_url id card_url vis rev action status_word
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --folder) [ $# -ge 2 ] || die 2 "--folder needs a value"; folder="$2"; shift 2 ;;
+      --folder=*) folder="${1#--folder=}"; shift ;;
+      --name) [ $# -ge 2 ] || die 2 "--name needs a value"; name="$2"; shift 2 ;;
+      --name=*) name="${1#--name=}"; shift ;;
+      --visibility) [ $# -ge 2 ] || die 2 "--visibility needs a value"; visibility="$2"; vis_set=1; shift 2 ;;
+      --visibility=*) visibility="${1#--visibility=}"; vis_set=1; shift ;;
+      --private) visibility="private"; vis_set=1; shift ;;
+      --link) visibility="link"; vis_set=1; shift ;;
+      --public) visibility="public"; vis_set=1; shift ;;
+      --share) [ $# -ge 2 ] || die 2 "--share needs a value"; share="$2"; shift 2 ;;
+      --share=*) share="${1#--share=}"; shift ;;
+      --overwrite) overwrite="true"; shift ;;
+      --json) as_json=1; shift ;;
+      -*) die 2 "unknown option: $1" ;;
+      *) [ -z "$file" ] || die 2 "put takes one file at a time (got extra argument: $1)"; file="$1"; shift ;;
+    esac
+  done
+  [ -n "$file" ] || die 2 "usage: foldrender put FILE [--folder F] [--name N] [--visibility private|link|shared|public] [--share u1,u2] [--overwrite] [--json]"
+  [ -f "$file" ] && [ -r "$file" ] || die 2 "cannot read file: $file"
+  if [ -z "$vis_set" ]; then
+    if [ -n "$share" ]; then visibility="shared"; else visibility="private"; fi
+  fi
+  case "$visibility" in
+    private|link|shared|public) ;;
+    *) die 2 "--visibility must be private, link, shared or public (got: $visibility)" ;;
+  esac
+  [ -n "$name" ] || name="$(basename "$file")"
+  raw_bytes="$(wc -c < "$file" | tr -d ' ')"
+  sha="$(sha256_of "$file")"
+  mime="$(file_mime "$name")"
+
+  payload="{\"name\":$(json_arg "$name"),\"content_type\":$(json_arg "$mime"),\"raw_bytes\":$raw_bytes,\"sha256\":\"$sha\",\"visibility\":$(json_arg "$visibility"),\"overwrite\":$overwrite"
+  [ -z "$folder" ] || payload="$payload,\"folder\":$(json_arg "$folder")"
+  [ -z "$share" ] || payload="$payload,\"share\":$(json_arg "$share")"
+  payload="$payload}"
+
+  ACCEPT="application/json" api_auth POST /api/files/upload-ticket \
+    -H "Content-Type: application/json" --data-binary "$payload"
+  case "$STATUS" in 2??) ;; *) fail_files_http ;; esac
+
+  # Instant zero-upload dedupe: server already holds this blob for the account/public.
+  if [ "$(json_get raw deduped "$TMP/body" 2>/dev/null || true)" = "true" ]; then
+    if [ -n "$as_json" ]; then cat "$TMP/body"; printf '\n'; return 0; fi
+    file_extract_obj "$TMP/body" "$TMP/fobj"
+    id="$(json_get str id "$TMP/fobj" 2>/dev/null || true)"
+    vis="$(json_get str visibility "$TMP/fobj" 2>/dev/null || printf '%s' "$visibility")"
+    card_url="$(file_card_url "$TMP/fobj" "$id")"
+    [ -n "$card_url" ] || card_url="$(file_card_url "$TMP/body" "$id")"
+    note "deduped $id (0 bytes uploaded, $vis): $card_url"
+    printf '%s\n' "$card_url"
+    return 0
+  fi
+
+  # Direct binary upload to the data-plane upload_url (never through Vercel).
+  upload_url="$(json_get str upload_url "$TMP/body" 2>/dev/null || true)"
+  [ -n "$upload_url" ] || die 1 "upload ticket response missing upload_url"
+
+  STATUS="$(curl -sS -X PUT --connect-timeout 15 --max-time 600 \
+    -H "Content-Type: $mime" \
+    -H "X-Content-SHA256: $sha" \
+    -H "Accept: application/json" \
+    --data-binary "@$file" \
+    -D "$TMP/headers" -o "$TMP/body" -w '%{http_code}' \
+    "$upload_url" 2>"$TMP/err")" || die 6 "cannot reach upload URL. Check your network connection and try again. ($(curl_error))"
+  case "$STATUS" in 2??) ;; *) fail_files_http ;; esac
+
+  if [ -n "$as_json" ]; then cat "$TMP/body"; printf '\n'; return 0; fi
+  file_extract_obj "$TMP/body" "$TMP/fobj"
+  id="$(json_get str id "$TMP/fobj" 2>/dev/null || true)"
+  vis="$(json_get str visibility "$TMP/fobj" 2>/dev/null || printf '%s' "$visibility")"
+  rev="$(json_get raw rev "$TMP/fobj" 2>/dev/null || printf '1')"
+  action="$(json_get str action "$TMP/body" 2>/dev/null || true)"
+  card_url="$(file_card_url "$TMP/fobj" "$id")"
+  [ -n "$card_url" ] || card_url="$(file_card_url "$TMP/body" "$id")"
+  if [ "$action" = "updated" ] || [ "$overwrite" = "true" ] || { [ -n "$rev" ] && [ "$rev" != "1" ]; }; then
+    status_word="updated"
+  else
+    status_word="created"
+  fi
+  note "$status_word $id ($(size_text "$raw_bytes"), $vis): $card_url"
+  printf '%s\n' "$card_url"
+}
+
+# get ID|URL [-o PATH] [--raw]
+cmd_get() {
+  local target="" out="" raw="" id tok q download_url fname bytes
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -o|--output) [ $# -ge 2 ] || die 2 "$1 needs a value"; out="$2"; shift 2 ;;
+      -o=*|--output=*) out="${1#*=}"; shift ;;
+      --raw) raw=1; shift ;;
+      -*) die 2 "unknown option: $1" ;;
+      *) [ -z "$target" ] || die 2 "get takes one file id or URL (got extra argument: $1)"; target="$1"; shift ;;
+    esac
+  done
+  [ -n "$target" ] || die 2 "usage: foldrender get ID|URL [-o PATH] [--raw]"
+  id="$(file_id_from "$target")"
+  tok="$(file_token_from "$target")"
+  q=""
+  [ -z "$tok" ] || q="?token=$(urlencode "$tok")"
+
+  if [ -n "$TOKEN" ]; then
+    ACCEPT="application/json" api_auth GET "/api/files/$id$q"
+  else
+    ACCEPT="application/json" api GET "/api/files/$id$q"
+  fi
+  case "$STATUS" in 2??) ;; *) fail_files_http ;; esac
+
+  file_extract_obj "$TMP/body" "$TMP/fobj"
+  download_url="$(json_get str download_url "$TMP/body" 2>/dev/null || true)"
+  [ -n "$download_url" ] || download_url="$(json_get str download_url "$TMP/fobj" 2>/dev/null || true)"
+  [ -n "$download_url" ] || die 1 "file metadata response missing download_url"
+  fname="$(json_get str name "$TMP/fobj" 2>/dev/null || true)"
+
+  if [ -n "$raw" ] || [ "$out" = "-" ] || { [ -z "$out" ] && [ ! -t 1 ]; }; then
+    curl -fsSL --connect-timeout 15 --max-time 600 "$download_url" 2>"$TMP/err" \
+      || die 6 "download failed ($(curl_error))"
+    return 0
+  fi
+
+  if [ -z "$out" ]; then
+    out="$(basename "${fname:-$id}")"
+    case "$out" in ''|.|..|/*) out="$id" ;; esac
+  fi
+  STATUS="$(curl -sS -L --connect-timeout 15 --max-time 600 \
+    -D "$TMP/dl_headers" -o "$out" -w '%{http_code}' \
+    "$download_url" 2>"$TMP/err")" || { rm -f "$out"; die 6 "download failed ($(curl_error))"; }
+  case "$STATUS" in
+    2??) ;;
+    *) rm -f "$out"; die 1 "download failed (HTTP $STATUS)" ;;
+  esac
+  bytes="$(wc -c < "$out" | tr -d ' ')"
+  note "saved ${fname:-$id} ($(size_text "$bytes")) to $out"
+  printf '%s\n' "$out"
+}
+
+# files [ls|info|share|mv|rm|unrm] ...
+cmd_files() {
+  local sub="${1:-ls}"
+  case "$sub" in
+    -*) cmd_files_ls "$@" ;;
+    ls|list) [ $# -eq 0 ] || shift; cmd_files_ls "$@" ;;
+    info|show) shift; cmd_files_info "$@" ;;
+    share) shift; cmd_files_share "$@" ;;
+    mv|move) shift; cmd_files_mv "$@" ;;
+    rm|delete) shift; cmd_files_rm "$@" ;;
+    unrm|restore|undelete) shift; cmd_files_unrm "$@" ;;
+    help|-h|--help) cmd_help files ;;
+    *) die 2 "unknown files command: $sub (try: foldrender help files)" ;;
+  esac
+}
+
+cmd_files_ls() {
+  local folder="" scope="" query="" limit="" as_json="" qs="" sep="?"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --folder) [ $# -ge 2 ] || die 2 "--folder needs a value"; folder="$2"; shift 2 ;;
+      --folder=*) folder="${1#--folder=}"; shift ;;
+      --scope) [ $# -ge 2 ] || die 2 "--scope needs a value"; scope="$2"; shift 2 ;;
+      --scope=*) scope="${1#--scope=}"; shift ;;
+      -q|--query) [ $# -ge 2 ] || die 2 "$1 needs a value"; query="$2"; shift 2 ;;
+      --query=*) query="${1#--query=}"; shift ;;
+      --limit) [ $# -ge 2 ] || die 2 "--limit needs a value"; limit="$2"; shift 2 ;;
+      --limit=*) limit="${1#--limit=}"; shift ;;
+      --json) as_json=1; shift ;;
+      -*) die 2 "unknown option: $1" ;;
+      *) die 2 "usage: foldrender files ls [--folder F] [--scope all|shared|bin] [-q QUERY] [--json]" ;;
+    esac
+  done
+  if [ -n "$folder" ]; then qs="${qs}${sep}folder=$(urlencode "$folder")"; sep="&"; fi
+  if [ -n "$scope" ]; then qs="${qs}${sep}scope=$(urlencode "$scope")"; sep="&"; fi
+  if [ -n "$query" ]; then qs="${qs}${sep}q=$(urlencode "$query")"; sep="&"; fi
+  if [ -n "$limit" ]; then qs="${qs}${sep}limit=$(urlencode "$limit")"; sep="&"; fi
+
+  ACCEPT="application/json" api_auth GET "/api/files$qs"
+  case "$STATUS" in 2??) ;; *) fail_files_http ;; esac
+  if [ -n "$as_json" ]; then cat "$TMP/body"; printf '\n'; return 0; fi
+
+  if json_get items files "$TMP/body" > "$TMP/file_items" 2>/dev/null; then
+    local line id vis bytes fdir fname fpath updated
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      printf '%s\n' "$line" > "$TMP/fitem"
+      id="$(json_get str id "$TMP/fitem" 2>/dev/null || true)"
+      vis="$(json_get str visibility "$TMP/fitem" 2>/dev/null || printf 'private')"
+      bytes="$(json_get raw raw_bytes "$TMP/fitem" 2>/dev/null || printf '0')"
+      fdir="$(json_get str folder "$TMP/fitem" 2>/dev/null || true)"
+      fname="$(json_get str name "$TMP/fitem" 2>/dev/null || true)"
+      updated="$(json_get str updated_at "$TMP/fitem" 2>/dev/null || true)"
+      if [ -n "$fdir" ]; then fpath="$fdir/$fname"; else fpath="$fname"; fi
+      printf '%-12s  %-7s  %8s  %-32s  %s\n' "$id" "$vis" "$(size_text "$bytes")" "$fpath" "${updated%%T*}"
+    done < "$TMP/file_items"
+  else
+    note "no files"
+  fi
+  if json_get raw quota "$TMP/body" > "$TMP/fquota" 2>/dev/null; then
+    local uf mf ub mb
+    uf="$(json_get raw used_files "$TMP/fquota" 2>/dev/null || true)"
+    mf="$(json_get raw max_files "$TMP/fquota" 2>/dev/null || true)"
+    ub="$(json_get raw used_bytes "$TMP/fquota" 2>/dev/null || true)"
+    mb="$(json_get raw max_bytes "$TMP/fquota" 2>/dev/null || true)"
+    if [ -n "$uf" ] && [ -n "$mf" ] && [ -n "$ub" ] && [ -n "$mb" ]; then
+      note "$uf of $mf files, $(size_text "$ub") of $(size_text "$mb") used"
+    fi
+  fi
+}
+
+cmd_files_info() {
+  local target="" as_json="" id tok q
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) as_json=1; shift ;;
+      -*) die 2 "unknown option: $1" ;;
+      *) [ -z "$target" ] || die 2 "files info takes one file id or URL"; target="$1"; shift ;;
+    esac
+  done
+  [ -n "$target" ] || die 2 "usage: foldrender files info ID|URL [--json]"
+  id="$(file_id_from "$target")"
+  tok="$(file_token_from "$target")"
+  q=""
+  [ -z "$tok" ] || q="?token=$(urlencode "$tok")"
+  if [ -n "$TOKEN" ]; then
+    ACCEPT="application/json" api_auth GET "/api/files/$id$q"
+  else
+    ACCEPT="application/json" api GET "/api/files/$id$q"
+  fi
+  case "$STATUS" in 2??) ;; *) fail_files_http ;; esac
+  if [ -n "$as_json" ]; then cat "$TMP/body"; printf '\n'; return 0; fi
+
+  file_extract_obj "$TMP/body" "$TMP/fobj"
+  local fid fname fdir ftype fbytes fsha fvis fshare frev fcard fdl fupd fexp
+  fid="$(json_get str id "$TMP/fobj" 2>/dev/null || printf '%s' "$id")"
+  fname="$(json_get str name "$TMP/fobj" 2>/dev/null || true)"
+  fdir="$(json_get str folder "$TMP/fobj" 2>/dev/null || true)"
+  ftype="$(json_get str content_type "$TMP/fobj" 2>/dev/null || true)"
+  fbytes="$(json_get raw raw_bytes "$TMP/fobj" 2>/dev/null || true)"
+  fsha="$(json_get str blob_sha256 "$TMP/fobj" 2>/dev/null || json_get str sha256 "$TMP/fobj" 2>/dev/null || true)"
+  fvis="$(json_get str visibility "$TMP/fobj" 2>/dev/null || true)"
+  fshare="$(json_get str share "$TMP/fobj" 2>/dev/null || true)"
+  frev="$(json_get raw rev "$TMP/fobj" 2>/dev/null || true)"
+  fcard="$(file_card_url "$TMP/fobj" "$fid")"
+  [ -n "$fcard" ] || fcard="$(file_card_url "$TMP/body" "$fid")"
+  fdl="$(json_get str download_url "$TMP/body" 2>/dev/null || json_get str download_url "$TMP/fobj" 2>/dev/null || true)"
+  fupd="$(json_get str updated_at "$TMP/fobj" 2>/dev/null || true)"
+  fexp="$(json_get str expires_at "$TMP/fobj" 2>/dev/null || true)"
+
+  printf 'id: %s\n' "$fid"
+  printf 'name: %s\n' "$fname"
+  [ -z "$fdir" ] || printf 'folder: %s\n' "$fdir"
+  [ -z "$fbytes" ] || printf 'size: %s (%s bytes)\n' "$(size_text "$fbytes")" "$fbytes"
+  [ -z "$ftype" ] || printf 'type: %s\n' "$ftype"
+  [ -z "$fsha" ] || printf 'sha256: %s\n' "$fsha"
+  [ -z "$fvis" ] || printf 'visibility: %s\n' "$fvis"
+  [ -z "$fshare" ] || printf 'share: %s\n' "$fshare"
+  [ -z "$frev" ] || printf 'rev: %s\n' "$frev"
+  [ -z "$fcard" ] || printf 'card_url: %s\n' "$fcard"
+  [ -z "$fdl" ] || printf 'download_url: %s\n' "$fdl"
+  [ -z "$fupd" ] || printf 'updated_at: %s\n' "$fupd"
+  [ -z "$fexp" ] || printf 'expires_at: %s\n' "$fexp"
+}
+
+cmd_files_share() {
+  local target="" visibility="" share="" share_set="" reset_link="" as_json="" id payload comma="" card_url vis
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --visibility) [ $# -ge 2 ] || die 2 "--visibility needs a value"; visibility="$2"; shift 2 ;;
+      --visibility=*) visibility="${1#--visibility=}"; shift ;;
+      --private) visibility="private"; shift ;;
+      --link) visibility="link"; shift ;;
+      --public) visibility="public"; shift ;;
+      --share) [ $# -ge 2 ] || die 2 "--share needs a value"; share="$2"; share_set=1; shift 2 ;;
+      --share=*) share="${1#--share=}"; share_set=1; shift ;;
+      --reset-link) reset_link=1; shift ;;
+      --json) as_json=1; shift ;;
+      -*) die 2 "unknown option: $1" ;;
+      *) [ -z "$target" ] || die 2 "files share takes one file id or URL"; target="$1"; shift ;;
+    esac
+  done
+  [ -n "$target" ] || die 2 "usage: foldrender files share ID|URL [--visibility private|link|shared|public] [--share a,b] [--reset-link] [--json]"
+  if [ -z "$visibility" ] && [ -n "$share_set" ]; then visibility="shared"; fi
+  if [ -n "$visibility" ]; then
+    case "$visibility" in
+      private|link|shared|public) ;;
+      *) die 2 "--visibility must be private, link, shared or public (got: $visibility)" ;;
+    esac
+  fi
+  [ -n "$visibility" ] || [ -n "$share_set" ] || [ -n "$reset_link" ] \
+    || die 2 "files share needs at least one of --visibility, --private, --link, --public, --share, or --reset-link"
+  id="$(file_id_from "$target")"
+
+  payload="{"
+  if [ -n "$visibility" ]; then payload="${payload}${comma}\"visibility\":$(json_arg "$visibility")"; comma=","; fi
+  if [ -n "$share_set" ]; then payload="${payload}${comma}\"share\":$(json_arg "$share")"; comma=","; fi
+  if [ -n "$reset_link" ]; then payload="${payload}${comma}\"reset_link\":true"; comma=","; fi
+  payload="${payload}}"
+
+  ACCEPT="application/json" api_auth PATCH "/api/files/$id" \
+    -H "Content-Type: application/json" --data-binary "$payload"
+  case "$STATUS" in 2??) ;; *) fail_files_http ;; esac
+  if [ -n "$as_json" ]; then cat "$TMP/body"; printf '\n'; return 0; fi
+
+  file_extract_obj "$TMP/body" "$TMP/fobj"
+  vis="$(json_get str visibility "$TMP/fobj" 2>/dev/null || printf '%s' "$visibility")"
+  card_url="$(file_card_url "$TMP/fobj" "$id")"
+  [ -n "$card_url" ] || card_url="$(file_card_url "$TMP/body" "$id")"
+  note "updated sharing for $id ($vis)"
+  printf '%s\n' "$card_url"
+}
+
+cmd_files_mv() {
+  local target="" folder="" folder_set="" name="" name_set="" as_json="" id payload comma="" card_url
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --folder) [ $# -ge 2 ] || die 2 "--folder needs a value"; folder="$2"; folder_set=1; shift 2 ;;
+      --folder=*) folder="${1#--folder=}"; folder_set=1; shift ;;
+      --name) [ $# -ge 2 ] || die 2 "--name needs a value"; name="$2"; name_set=1; shift 2 ;;
+      --name=*) name="${1#--name=}"; name_set=1; shift ;;
+      --json) as_json=1; shift ;;
+      -*) die 2 "unknown option: $1" ;;
+      *) [ -z "$target" ] || die 2 "files mv takes one file id or URL"; target="$1"; shift ;;
+    esac
+  done
+  [ -n "$target" ] || die 2 "usage: foldrender files mv ID|URL [--folder F] [--name N] [--json]"
+  [ -n "$folder_set" ] || [ -n "$name_set" ] || die 2 "files mv needs --folder and/or --name"
+  id="$(file_id_from "$target")"
+
+  payload="{"
+  if [ -n "$folder_set" ]; then payload="${payload}${comma}\"folder\":$(json_arg "$folder")"; comma=","; fi
+  if [ -n "$name_set" ]; then payload="${payload}${comma}\"name\":$(json_arg "$name")"; comma=","; fi
+  payload="${payload}}"
+
+  ACCEPT="application/json" api_auth PATCH "/api/files/$id" \
+    -H "Content-Type: application/json" --data-binary "$payload"
+  case "$STATUS" in 2??) ;; *) fail_files_http ;; esac
+  if [ -n "$as_json" ]; then cat "$TMP/body"; printf '\n'; return 0; fi
+
+  file_extract_obj "$TMP/body" "$TMP/fobj"
+  card_url="$(file_card_url "$TMP/fobj" "$id")"
+  [ -n "$card_url" ] || card_url="$(file_card_url "$TMP/body" "$id")"
+  note "moved $id"
+  printf '%s\n' "$card_url"
+}
+
+cmd_files_rm() {
+  local target="" purge="" as_json="" id qs=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --purge) purge=1; shift ;;
+      --json) as_json=1; shift ;;
+      -*) die 2 "unknown option: $1" ;;
+      *) [ -z "$target" ] || die 2 "files rm takes one file id or URL"; target="$1"; shift ;;
+    esac
+  done
+  [ -n "$target" ] || die 2 "usage: foldrender files rm ID|URL [--purge] [--json]"
+  id="$(file_id_from "$target")"
+  [ -z "$purge" ] || qs="?purge=1"
+
+  ACCEPT="application/json" api_auth DELETE "/api/files/$id$qs"
+  case "$STATUS" in 2??) ;; *) fail_files_http ;; esac
+  if [ -n "$as_json" ]; then cat "$TMP/body"; printf '\n'; return 0; fi
+  if [ -n "$purge" ]; then
+    note "permanently deleted $id"
+  else
+    note "moved $id to recycle bin (undo: foldrender files unrm $id)"
+  fi
+}
+
+cmd_files_unrm() {
+  local target="" as_json="" id card_url
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) as_json=1; shift ;;
+      -*) die 2 "unknown option: $1" ;;
+      *) [ -z "$target" ] || die 2 "files unrm takes one file id or URL"; target="$1"; shift ;;
+    esac
+  done
+  [ -n "$target" ] || die 2 "usage: foldrender files unrm ID|URL [--json]"
+  id="$(file_id_from "$target")"
+
+  ACCEPT="application/json" api_auth POST "/api/files/$id/restore"
+  case "$STATUS" in 2??) ;; *) fail_files_http ;; esac
+  if [ -n "$as_json" ]; then cat "$TMP/body"; printf '\n'; return 0; fi
+  file_extract_obj "$TMP/body" "$TMP/fobj"
+  card_url="$(file_card_url "$TMP/fobj" "$id")"
+  [ -n "$card_url" ] || card_url="$(file_card_url "$TMP/body" "$id")"
+  note "restored $id"
+  printf '%s\n' "$card_url"
+}
+
 cmd_help() {
   case "${1:-}" in
     '') cat <<'EOF'
@@ -7946,8 +8468,8 @@ foldrender publishes HTML pages as links and reads pages back as text.
   answers PAGE         answers to the page's questions (data-fr-choice); --wait
   desk / thread / pack / data  desk, messages, context packs, data boards' databases
   bridge --page PAGE   connect an agent (or --session NAME) to the page's sidebar
-  rm PAGE... / open PAGE   delete pages / print a page's address and open it
-  upgrade [--year] / billing  Pro checkout / the billing portal (card, cancel)
+  put FILE / get ID / files  shared files: upload (dedupe), download, ls/share/mv/rm
+  rm PAGE... / open PAGE / upgrade [--year] / billing  delete, open, Pro & billing
   login / logout / whoami / auth / team / export [FILE] / account delete / version
 PAGE is a page's address, its id, or an old a.foldrender.dev link; --json prints
 the API's answer. More: foldrender help COMMAND (or --help), help choices, help exit.
@@ -9318,6 +9840,62 @@ foldrender data result BOARD QUERY [--json]
   board, query or connection of yours.
 EOF
     ;;
+    put) cat <<'EOF'
+foldrender put FILE [--folder F] [--name N] [--visibility private|link|shared|public] [--share u1,u2] [--overwrite] [--json]
+  Uploads any file (CSV, PDF, JSON, Markdown, images, archives, binaries) to
+  FoldRender Files and prints its card URL to stdout. stderr prints the status
+  (created, deduped, or updated).
+  Computes SHA-256 locally first and asks /api/files/upload-ticket: if the
+  account (or a public blob) already holds those bytes, it commits immediately
+  with 0 bytes uploaded (deduped). Otherwise it streams PUT directly to the
+  returned data-plane upload_url (*--u.foldrender.dev), never through Vercel.
+  --folder FOLDER      folder path, e.g. datasets/q4
+  --name NAME          stored filename (default: basename of FILE)
+  --visibility MODE    private (default), link, shared, or public
+                       (--private, --link, --public are accepted shorthands)
+  --share a,b          comma-separated GitHub logins (implies shared unless
+                       --visibility is set)
+  --overwrite          replace an existing file at the same folder/name
+  --json               print the server's JSON response
+  Free plan: 25 files, 100 MB raw storage, 10 MB/file, 30-day TTL.
+  Pro plan: 5,000 files, 10 GB raw storage, 100 MB/file, permanent.
+Examples: foldrender put metrics.csv --folder datasets/q4 --visibility link
+          foldrender put report.pdf --share alice,bob --overwrite
+EOF
+    ;;
+    get) cat <<'EOF'
+foldrender get ID|URL [-o PATH] [--raw]
+  Fetches file metadata and its direct data-plane download_url (*--u.foldrender.dev),
+  then streams the raw bytes directly.
+  -o, --output PATH    write bytes to PATH (- for stdout); prints PATH to stdout
+  --raw                stream raw bytes directly to stdout
+  Without -o or --raw: streams raw bytes to stdout when piped, or saves to
+  ./<filename> when stdout is a terminal. Public and ?token= link URLs work
+  without signing in.
+Examples: foldrender get f-abc12345 -o metrics.csv
+          foldrender get https://foldrender.dev/artifacts/f/f-abc12345 --raw | head
+EOF
+    ;;
+    files) cat <<'EOF'
+foldrender files [ls | info | share | mv | rm | unrm] ...
+  Manage shared files in your FoldRender Files space (/artifacts/files).
+  files ls [--folder F] [--scope all|shared|bin] [-q QUERY] [--limit N] [--json]
+                       list files (default when no subcommand is given)
+  files info ID|URL [--json]
+                       show metadata, SHA-256, card_url and direct download_url
+  files share ID|URL [--visibility private|link|shared|public] [--share a,b] [--reset-link] [--json]
+                       change visibility, shared logins, or rotate link token
+  files mv ID|URL [--folder F] [--name N] [--json]
+                       rename or move a file to another folder ("" for root)
+  files rm ID|URL [--purge] [--json]
+                       move to recycle bin (30d retention), or permanently
+                       delete with --purge
+  files unrm ID|URL [--json]
+                       restore a file from the recycle bin (alias: restore)
+  HTML, SVG, XHTML and JS files are always served sandboxed as attachments on
+  direct downloads.
+EOF
+    ;;
     exit) cat <<'EOF'
 Exit codes: 0 ok, 1 failed, 2 bad usage, 3 not signed in or token rejected,
 4 plan limit reached (foldrender upgrade for more; or a canvas save, export
@@ -9356,7 +9934,7 @@ help_asked() {
       --confirm|--token|--timeout|--after|--notify|--ack|--to|--idempotency-key|--page|--agent|--dir|\
       --desk|--role|--context|--suggest|--option|--deadline|--product|--state|--device|--minutes|--session|\
       --next|--at|--match|--until|--reply-url|--lang|--done|--token-file|--log|--cli|--api|\
-      --repo|--source|--basis|--expires) skip=1 ;;
+      --repo|--source|--basis|--expires|--visibility|--scope|--output|-q|--query) skip=1 ;;
       --link) [ "$cmd" != canvas ] || skip=1 ;;
     esac
   done
@@ -9367,7 +9945,7 @@ main() {
   local cmd="${1:-help}"
   [ $# -eq 0 ] || shift
   case "$cmd" in
-    login|logout|auth|account|export|whoami|publish|edit|share|mv|move|merge|list|ls|read|cat|versions|restore|undo|canvas|answers|desk|pack|bridge|rm|delete|open|upgrade|billing|data|version|new|doc|design)
+    login|logout|auth|account|export|whoami|publish|edit|share|mv|move|merge|list|ls|read|cat|versions|restore|undo|canvas|answers|desk|pack|bridge|rm|delete|open|upgrade|billing|data|version|new|doc|design|put|get|files)
       if help_asked "$cmd" "$@"; then
         case "$cmd" in
           list) cmd_help ls ;;
@@ -9435,6 +10013,9 @@ main() {
     upgrade) cmd_upgrade "$@" ;;
     billing) cmd_billing "$@" ;;
     data) cmd_data "$@" ;;
+    put) cmd_put "$@" ;;
+    get) cmd_get "$@" ;;
+    files) cmd_files "$@" ;;
     version|--version) printf 'foldrender %s\n' "$FR_CLI_VERSION" ;;
     help|-h|--help) cmd_help "$@" ;;
     *) die 2 "unknown command: $cmd (try: foldrender help)" ;;
@@ -9461,7 +10042,7 @@ while [ $# -gt 0 ]; do
     --desk|--role|--context|--suggest|--option|--deadline|--product|--state|--device|--minutes|--session|\
     --next|--at|--match|--until|--reply-url|--lang|--done|--mesh-cli|--mcp|--id|--folder|\
     --key|--text-file|--kind|--by|--via|--ref|--parent|--channel|--machine|--agent|--limit|\
-    --goal|--thread|--file|--text|--label|--ops|--undo|--tab)
+    --goal|--thread|--file|--text|--label|--ops|--undo|--tab|--visibility|--scope|--output|-q|--query)
       ARGS+=("$1"); skip=1; shift ;;
     *) [ -n "$first" ] || case "$1" in -*) ;; *) first="$1" ;; esac; ARGS+=("$1"); shift ;;
   esac

@@ -619,6 +619,51 @@ Run these only when the user asks for them in this conversation.
 - On the desk memory's host (`--service mem`), an account no longer in its private beta is refused everything with 403 `private_beta`, except exporting and deleting itself: `foldrender --service mem export` and `foldrender account delete --service mem --confirm <login>` still work there, under the same rules (their own login, and only when they ask).
 - `foldrender --service mem export [FILE.zip]` saves what the account holds on the desk memory's host: its account and, for each workspace it is in, its own memory there (never another member's), with `workspaces/<slug>/notes-to-import.jsonl`, which `foldrender --service mem desk mem import FILE` takes into another workspace with that workspace's agent token (a note sent twice is kept once). Only when the user asks for their memory, or to move it.
 
+## 11. Shared Files (`put` / `get` / `files`)
+
+Use Shared Files when the user wants to upload, store, or share arbitrary files — datasets (CSV, JSON, Parquet), PDFs, images, source files, archives, or binaries — rather than publishing a rendered HTML collaboration page. Files live at `https://foldrender.dev/artifacts/files` and each file gets a shareable card page at `https://foldrender.dev/artifacts/f/<id>`.
+
+### Upload (`put`)
+
+```
+foldrender put <file> [--folder F] [--name N] [--visibility private|link|shared|public] [--share u1,u2] [--overwrite] [--json]
+```
+
+- Computes SHA-256 locally and calls `POST /artifacts/api/files/upload-ticket`.
+- **Zero-upload instant dedupe**: if the account (or a public blob) already holds those exact bytes, the server commits immediately with `deduped: true` and 0 bytes uploaded.
+- **Direct data-plane upload**: otherwise, `put` streams the raw bytes via `PUT` directly to the returned `upload_url` on `https://<owner>--u.foldrender.dev` (never proxying binaries through Vercel).
+- stdout prints the `card_url` and nothing else; stderr prints the status (`created`, `deduped`, or `updated`). Pass `--json` for the raw JSON response.
+- Visibility defaults to `private` (or `shared` if `--share u1,u2` is passed without `--visibility`). Passing a folder/name that already exists fails with exit 12 unless `--overwrite` is given.
+
+### Download (`get`)
+
+```
+foldrender get <id|url> [-o PATH] [--raw]
+```
+
+- Fetches file metadata and its direct data-plane `download_url` (`*--u.foldrender.dev/f/<id>`), then streams the raw bytes directly.
+- `-o PATH` writes to `PATH` and prints `PATH` to stdout (`-o -` or `--raw` streams raw bytes directly to stdout). Without `-o` or `--raw`, piped stdout receives raw bytes and an interactive terminal saves to `./<filename>`.
+- Public files and `?token=` link URLs can be downloaded without signing in.
+
+### Manage (`files`)
+
+```
+foldrender files ls [--folder F] [--scope all|shared|bin] [-q QUERY] [--json]
+foldrender files info <id|url> [--json]
+foldrender files share <id|url> [--visibility private|link|shared|public] [--share a,b] [--reset-link] [--json]
+foldrender files mv <id|url> [--folder F] [--name N] [--json]
+foldrender files rm <id|url> [--purge] [--json]
+foldrender files unrm <id|url> [--json]
+```
+
+- `files rm` moves a file to the recycle bin (kept 30 days; undo with `files unrm`). Pass `--purge` to permanently delete it immediately (CAS refcounts decrement atomically and unreferenced blobs are garbage-collected after a 10-minute grace window).
+
+### Quotas, direct links, and security
+
+- **Free plan**: 25 files, 100 MB raw storage, 10 MB max per file, 30-day TTL, 50 uploads/day (GitHub account age ≥ 30 days).
+- **Pro plan**: 5,000 files, 10 GB raw storage, 100 MB max per file, permanent (no expiry), 500 uploads/day. Quota is always counted on raw uncompressed bytes.
+- **Direct links & security**: raw downloads serve from per-owner `*--u.foldrender.dev` origins with `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`, and `Referrer-Policy: no-referrer`. Active web types (`text/html`, `image/svg+xml`, `application/xhtml+xml`, `application/javascript`, `text/javascript`) and `?dl=1` links always force `Content-Disposition: attachment` so uploaded files never execute script in the browser.
+
 ## Signing in
 
 When a command fails with "not signed in" (exit code 3):
