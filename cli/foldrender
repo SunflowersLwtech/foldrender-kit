@@ -4198,16 +4198,69 @@ cmd_canvas() {
   print_map >&2
 }
 
-# new KIND: an artifact of a kind with a room (a sheet, a doc, a deck, a motion).
+# new KIND: an artifact of a kind with a room (a sheet, a doc, a deck, a data
+# board, a motion, a meeting, a design).
 cmd_new() {
   case "${1:-}" in
     sheet) shift; cmd_sheet_new "$@" ;;
     doc) shift; cmd_doc_new "$@" ;;
     deck) shift; cmd_deck_new "$@" ;;
+    data) shift; cmd_data_new "$@" ;;
     motion) shift; cmd_motion_new "$@" ;;
+    meeting) shift; cmd_meeting_new "$@" ;;
     design) shift; cmd_design_new "$@" ;;
-    *) die 2 "usage: foldrender new sheet [--from FILE.xlsx|FILE.csv] | new doc [--from FILE.md | --from-page PAGE] | new deck [--aspect 16:9|4:3] | new motion [--aspect 16:9|9:16|1:1] [--seconds N] | new design [--theme FILE.json] (foldrender help sheet, help doc, help deck, help motion, help design)" ;;
+    *) die 2 "usage: foldrender new sheet [--from FILE.xlsx|FILE.csv] | new doc [--from FILE.md | --from-page PAGE] | new deck [--aspect 16:9|4:3] | new data | new motion [--aspect 16:9|9:16|1:1] [--seconds N] | new meeting [--started TIME|now] | new design [--theme FILE.json] (foldrender help sheet, help doc, help deck, help data, help motion, help meeting, help design)" ;;
   esac
+}
+
+# new data [--title T]: a data board, empty: its queries (each against one of
+# the account's connections: foldrender data connect) are added on its page
+# or with foldrender edit BOARD --ops FILE. Prints its address; stderr says
+# its id and seq (the base of the first edit --ops).
+cmd_data_new() {
+  local as_json="" title="" vis="" made="" id seq
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --title) need $# "$1"; title="$2"; shift 2 ;;
+      --made-from) need $# "$1"; made="$2"; shift 2 ;;
+      --private) vis="private"; shift ;;
+      --link-access) vis="link"; shift ;;
+      --public) vis="public"; shift ;;
+      --json) as_json=1; shift ;;
+      -*) die 2 "unknown option: $1 (foldrender help data)" ;;
+      *) die 2 "foldrender new data takes no FILE: its queries are written on its page or with foldrender edit BOARD --ops FILE (help data)" ;;
+    esac
+  done
+  require_token
+  made_from "$made"
+  ACCEPT="application/json"
+  {
+    printf '{'
+    jkey kind; printf '"data"'
+    [ -z "$title" ] || { jkey title; json_arg "$title"; }
+    [ -z "$MADE_FROM" ] || { jkey made_from; printf '"%s"' "$MADE_FROM"; }
+    [ -z "$vis" ] || { jkey visibility; printf '"%s"' "$vis"; }
+    printf '}'
+  } > "$TMP/data.json"
+  api_auth POST /api/artifacts -H "Content-Type: application/json" --data-binary "@$TMP/data.json"
+  ACCEPT="text/plain"
+  made_from_refused
+  case "$STATUS" in
+    2??) ;;
+    400|413) die 2 "$(error_text)" ;;
+    403|429) die 4 "$(json_get str message || error_text)" ;;
+    404|409|503) die 1 "$(json_get str message || error_text)" ;;
+    *) fail_http ;;
+  esac
+  if [ -n "$as_json" ]; then
+    cat "$TMP/body"
+    printf '\n'
+    return 0
+  fi
+  printf '%s\n' "$(json_get str url)"
+  id="$(json_get str id)"
+  seq="$(json_get raw seq)"
+  note "data board $id, seq $seq: no queries yet; add them on its page, or with foldrender edit $id --ops FILE --base $seq (help data)"
 }
 
 # new design [--title T] [--theme FILE.json]: an account's look (colours,
@@ -4507,6 +4560,63 @@ cmd_motion_new() {
   note "motion $id, seq $seq: a title over a bar; change it with foldrender edit $id --ops FILE --base $seq (help motion); its MP4 is made on its page (Export MP4)"
 }
 
+# new meeting [--title T] [--started TIME|now]: the written record of a
+# meeting (its lines, with when and by whom; its minutes; what it goes with),
+# empty to start. Prints its address; stderr says its id and seq (the base of
+# the first edit --ops, which writes its lines).
+cmd_meeting_new() {
+  local as_json="" title="" vis="" started="" made="" id seq
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --title) need $# "$1"; title="$2"; shift 2 ;;
+      --made-from) need $# "$1"; made="$2"; shift 2 ;;
+      --started) need $# "$1"
+        case "$2" in
+          now) started="$(date -u +%Y-%m-%dT%H:%M:%SZ)" ;;
+          [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]*) started="$2" ;;
+          *) die 2 "--started is now, or an ISO 8601 time with its zone, as 2026-11-30T09:00:00Z" ;;
+        esac; shift 2 ;;
+      --private) vis="private"; shift ;;
+      --link-access) vis="link"; shift ;;
+      --public) vis="public"; shift ;;
+      --json) as_json=1; shift ;;
+      -*) die 2 "unknown option: $1 (foldrender help meeting)" ;;
+      *) die 2 "foldrender new meeting takes no FILE: its lines are written with foldrender edit MEETING --ops FILE (help meeting)" ;;
+    esac
+  done
+  require_token
+  made_from "$made"
+  ACCEPT="application/json"
+  {
+    printf '{'
+    jkey kind; printf '"meeting"'
+    [ -z "$title" ] || { jkey title; json_arg "$title"; }
+    [ -z "$MADE_FROM" ] || { jkey made_from; printf '"%s"' "$MADE_FROM"; }
+    [ -z "$vis" ] || { jkey visibility; printf '"%s"' "$vis"; }
+    [ -z "$started" ] || { jkey started; json_arg "$started"; }
+    printf '}'
+  } > "$TMP/meeting.json"
+  api_auth POST /api/artifacts -H "Content-Type: application/json" --data-binary "@$TMP/meeting.json"
+  ACCEPT="text/plain"
+  made_from_refused
+  case "$STATUS" in
+    2??) ;;
+    400|413) die 2 "$(error_text)" ;;
+    403|429) die 4 "$(json_get str message || error_text)" ;;
+    404|409|503) die 1 "$(json_get str message || error_text)" ;;
+    *) fail_http ;;
+  esac
+  if [ -n "$as_json" ]; then
+    cat "$TMP/body"
+    printf '\n'
+    return 0
+  fi
+  printf '%s\n' "$(json_get str url)"
+  id="$(json_get str id)"
+  seq="$(json_get raw seq)"
+  note "meeting $id, seq $seq: no lines yet; write them with foldrender edit $id --ops FILE --base $seq (help meeting), or on its page"
+}
+
 # new deck [--title T] [--aspect 16:9|4:3] [--theme FILE.json]: a slide deck,
 # one title slide (its title the deck's). Prints its address; stderr says its
 # id and seq (the base of the first edit --ops).
@@ -4708,7 +4818,7 @@ cmd_edit_ops() {
   api_auth POST "/api/artifacts/$PAGE_ID/ops" -H "Content-Type: application/json" ${oh[@]+"${oh[@]}"} --data-binary "@$TMP/edit.json"
   ACCEPT="text/plain"
   case "$STATUS" in
-    404) die 7 "no sheet, deck or motion named $PAGE_ID that you may edit" ;;
+    404) die 7 "no sheet, deck, motion or meeting named $PAGE_ID that you may edit" ;;
     409) die 10 "$(error_text) (seq $(json_get raw seq))" ;;
     400|413) die 10 "the change did not apply: $(error_text); nothing was changed" ;;
     429) die 4 "$(error_text)" ;;
@@ -7762,6 +7872,8 @@ cmd_data() {
     rm|remove) data_rm "$@" ;;
     query) data_query "$@" ;;
     result) data_result "$@" ;;
+    refresh) data_refresh "$@" ;;
+    runs) data_runs "$@" ;;
     ''|help|-h|--help) cmd_help data ;;
     *) die 2 "unknown data command: $sub (foldrender help data)" ;;
   esac
@@ -7923,6 +8035,82 @@ data_result() {
   local at
   at="$(header_value x-fr-ran-at)"
   [ -z "$at" ] || note "ran at $at"
+}
+
+# data refresh BOARD QUERY [--wait] [--json]: the board's owner asks its room
+# to run one query now (counted against the day, at most once a minute a
+# query); its answer is kept as a scheduled refresh's. --wait waits (up to a
+# minute) for the run and prints its answer as data result does.
+data_refresh() {
+  local as_json="" wait="" args=() before="" newest="" i
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) as_json=1; shift ;;
+      --wait) wait=1; shift ;;
+      -*) die 2 "unknown option: $1" ;;
+      *) args+=("$1"); shift ;;
+    esac
+  done
+  [ ${#args[@]} -eq 2 ] || die 2 "usage: foldrender data refresh BOARD QUERY [--wait] [--json]"
+  data_target "usage" "${args[0]}" "${args[1]}"
+  # The query's newest run before the ask: --wait waits for a newer one (the
+  # server's clock, not this machine's).
+  if [ -n "$wait" ]; then
+    api_auth GET "/api/data/$BOARD_ID/runs"
+    data_fail "no data board $BOARD_ID that this account may read"
+    before="$(awk -F'\t' -v q="$QUERY_ID" '$2 == q { print $1; exit }' "$TMP/body")"
+  fi
+  ACCEPT="application/json"
+  api_auth POST "/api/data/$BOARD_ID/refresh/$QUERY_ID"
+  ACCEPT="text/plain"
+  data_fail "no query $QUERY_ID on a data board $BOARD_ID of yours"
+  if [ -z "$wait" ]; then
+    if [ -n "$as_json" ]; then cat "$TMP/body"; printf '\n'; return 0; fi
+    if [ "$(json_get raw already)" = true ]; then note "already waiting: the board runs $QUERY_ID within seconds"
+    else note "asked: the board runs $QUERY_ID within seconds (counted against the day); its answer: foldrender data result $BOARD_ID $QUERY_ID"; fi
+    return 0
+  fi
+  for i in $(seq 1 30); do
+    sleep 2
+    api_auth GET "/api/data/$BOARD_ID/runs"
+    data_fail "no data board $BOARD_ID that this account may read"
+    newest="$(awk -F'\t' -v q="$QUERY_ID" '$2 == q { print $1; exit }' "$TMP/body")"
+    if [ -n "$newest" ] && [ "$newest" != "$before" ]; then
+      awk -F'\t' -v q="$QUERY_ID" '$2 == q { if ($4 == "failed") { print ($7 != "" ? $7 : "the refresh failed"); exit 1 } exit }' "$TMP/body" > "$TMP/why" \
+        || die 1 "the refresh of $QUERY_ID failed: $(cat "$TMP/why")"
+      if [ -n "$as_json" ]; then data_result "$BOARD_ID" "$QUERY_ID" --json; else data_result "$BOARD_ID" "$QUERY_ID"; fi
+      return 0
+    fi
+  done
+  die 1 "asked, and $QUERY_ID has not run within a minute; its answer, when it has: foldrender data result $BOARD_ID $QUERY_ID"
+}
+
+# data runs BOARD [--json]: the board's refresh history, newest first: when,
+# query, why it ran (change, schedule, manual), ok or failed, rows, ms, and to
+# its owner a failure's words. Its readers see the certified queries' runs.
+data_runs() {
+  local as_json="" args=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) as_json=1; shift ;;
+      -*) die 2 "unknown option: $1" ;;
+      *) args+=("$1"); shift ;;
+    esac
+  done
+  [ ${#args[@]} -eq 1 ] || die 2 "usage: foldrender data runs BOARD [--json]"
+  page_id "${args[0]}"
+  check_slug "$PAGE_ID"
+  BOARD_ID="$PAGE_ID"
+  [ -z "$as_json" ] || ACCEPT="application/json"
+  api_auth GET "/api/data/$BOARD_ID/runs${PAGE_K:+?k=$PAGE_K}"
+  data_fail "no data board $BOARD_ID that this account may read"
+  if [ -n "$as_json" ]; then cat "$TMP/body"; printf '\n'; return 0; fi
+  if [ ! -s "$TMP/body" ]; then
+    note "no refreshes yet"
+    return 0
+  fi
+  printf 'at\tquery\tby\tresult\trows\tms\terror\n'
+  cat "$TMP/body"
 }
 
 data_truncated() {
@@ -8456,7 +8644,7 @@ cmd_help() {
 foldrender publishes HTML pages as links and reads pages back as text.
   publish FILE...      publish (or update) pages; prints each address
   edit PAGE            change part of a page: --old TEXT --new TEXT
-  new sheet|doc|deck|motion|design  (help KIND); design show prints your look as CSS
+  new sheet|doc|deck|data|motion|meeting|design (help KIND); design show: your look as CSS
   read PAGE            the page as Markdown with its annotations (notes, marks,
                        ink) when signed in; stops at ~6k tokens (--section N)
   ls [WORDS]           your newest pages, id and address (--all, --duplicates)
@@ -9494,6 +9682,40 @@ foldrender edit DESIGN --ops FILE --base SEQ
   [{"k":"s","coll":"design","id":"design","p":{"theme":{...},"notes":"..."}}]
 EOF
     ;;
+    meeting) cat <<'EOF'
+foldrender new meeting [--title T] [--started TIME|now] [--private|--link-access|--public] [--made-from PAGE] [--json]
+  The written record of one meeting: what was said, a line at a time with
+  when (from its start) and who; its minutes; the artifacts it goes with.
+  Empty to start; --started is when it began (now, or an ISO 8601 time with
+  its zone). Prints its address, where it is read and written (lines added
+  there; the minutes, the start and its links in its panel). FoldRender does
+  not record or transcribe: you or your agent write the lines.
+foldrender read MEETING [--json]
+  When it started, how long and who spoke; its minutes; what it goes with;
+  then each line as [hh:mm:ss] Who: words, in time order; and the seq the
+  next change names. --json has every line with its id.
+foldrender edit MEETING --ops FILE|- --base SEQ    (or --undo SEQ)
+  One batch, all of it or none (exit 10 with the reason), against the seq
+  you read. FILE is a JSON array, at most 500 changes and 256 KB:
+    {"k":"a","coll":"line","n":{"id":"l1","t":5,"end":9,"who":"Ann","text":"Good morning."}}
+    {"k":"a","coll":"line","n":{"id":"l2","t":12.5,"who":"Ben","text":"First, the launch."}}
+    {"k":"s","coll":"meeting","id":"meeting","p":{"summary":"Ship Friday; Ann writes the notes.",
+      "started":"2026-11-30T09:00:00Z","links":["q4-plan-ab12"]}}
+  A line: id, t (seconds from the start, 0 to 14,400: four hours), end
+  (after t, within the four hours), who (at most 80 characters), text (1 to
+  2,000 characters, kept on one line). The meeting: summary (its minutes, at
+  most 20,000 characters), started, links (the ids of the artifacts it goes
+  with, at most 20). At most 5,000 lines and 5 MB in all; long lines reach
+  the bytes first (2,000 Chinese characters are some 6 KB: at most 43 to a
+  batch, about 870 to a meeting). A line is kept as it was said: no one
+  changes one, and only the owner removes one
+  ({"k":"d","coll":"line","id":"l1"}).
+  The meeting's record is never removed: set a field to null to clear it.
+  A collaborator (invited at edit) adds lines and changes the minutes, the
+  start and the links. Someone who only reads it sees the links they may
+  open, and no other.
+EOF
+    ;;
     motion) cat <<'EOF'
 foldrender new motion [--title T] [--aspect 16:9|9:16|1:1] [--seconds N] [--private|--link-access|--public] [--made-from PAGE] [--json]
   A short animated scene (1 to 300 seconds, 5 to start): its title fading in
@@ -9784,16 +10006,33 @@ foldrender publish FILE... --together   several pages in one request: every one
 EOF
     ;;
     data) cat <<'EOF'
+foldrender new data [--title T] [--private|--link-access|--public] [--json]
 foldrender data connect [--name NAME] [--json]   < connection on stdin
 foldrender data ls [--json]
 foldrender data rm ID...
 foldrender data query BOARD QUERY --dry-run [--json]
+foldrender data refresh BOARD QUERY [--wait] [--json]
 foldrender data result BOARD QUERY [--json]
+foldrender data runs BOARD [--json]
+foldrender read BOARD
   A data board shows the answers of queries its owner runs against their own
   PostgreSQL (Supabase, Neon too) or MySQL, read only. The board's queries are
   records in its room (collection "query": id, title, conn, sql, params,
-  certified, refresh_min), written as any room's are; only the owner sets
-  their SQL, connection, refresh and certified.
+  certified, refresh_min, order), written on its page or as any room's are:
+    foldrender edit BOARD --ops q.json --base SEQ   with q.json
+    [{"k":"a","coll":"query","n":{"id":"q1","title":"Revenue","conn":"CONN",
+      "sql":"select sum(total) from orders","certified":true,"refresh_min":60}}]
+  Only the owner sets their SQL, connection, refresh and certified (a
+  certified query's answer is shown to everyone who reads the board; the
+  others, to the owner alone); a collaborator retitles.
+
+  new data  makes an empty board; prints its address (its page: the queries,
+            their answers as tables, Refresh now, the connections and the
+            refresh history). Its id and seq on stderr.
+  read      the board as Markdown: each query (its owner every one, a reader
+            the certified ones) with its SQL, its last refresh and its cached
+            answer as a table (100 rows at most; all of them: data result).
+            Never runs a query.
 
   connect   saves a connection. The connection is read from stdin only, never
             from an argument (it holds the password): a URL,
@@ -9815,9 +10054,17 @@ foldrender data result BOARD QUERY [--json]
   rm        removes connections, their passwords and every answer cached from them.
   query     --dry-run: runs one of a board's queries once (the board's owner
             only; counted against the day), prints the rows, keeps nothing.
+  refresh   asks the board to run one query now and keep its answer (the
+            board's owner only; counted against the day, and at most once a
+            minute a query: exit 4 sooner). --wait waits for it, up to a
+            minute, and prints its answer as result does.
   result    a board's cached answer to one query (the board's readers see
             certified queries only; the owner any). Never runs the query; a
             query not run yet since it changed prints nothing and says pending.
+  runs      the board's refresh history, newest first (its last 50 runs):
+            when, query, why (change, schedule, manual), ok or failed, rows,
+            ms, and, to its owner, why one failed. Its readers see the
+            certified queries' runs.
   Output is tab-separated, the column names first; a cut answer says so on
   stderr (at most 10,000 rows or 5 MB). A query is one reading statement:
   it starts with SELECT, WITH, SHOW, EXPLAIN, TABLE or VALUES (DESCRIBE too,
@@ -9836,8 +10083,9 @@ foldrender data result BOARD QUERY [--json]
   statement time; what finally holds is the account, so connect a read-only
   one. A board refreshes a query when it
   is added or changed, and then every refresh_min minutes (15 at least).
-  Exit 4: the day's queries are used up (2,000 an account); 7: no such
-  board, query or connection of yours.
+  Exit 4: the day's queries are used up (2,000 an account), or a refresh
+  asked again within its minute; 7: no such board, query or connection of
+  yours.
 EOF
     ;;
     put) cat <<'EOF'
@@ -9953,7 +10201,7 @@ main() {
           move) cmd_help mv ;;
           auth) cmd_help login ;;
           version) cmd_help ;;
-          new) case "${1:-}" in doc) cmd_help doc ;; deck) cmd_help deck ;; motion) cmd_help motion ;; design) cmd_help design ;; *) cmd_help sheet ;; esac ;;
+          new) case "${1:-}" in doc) cmd_help doc ;; deck) cmd_help deck ;; data) cmd_help data ;; motion) cmd_help motion ;; meeting) cmd_help meeting ;; design) cmd_help design ;; *) cmd_help sheet ;; esac ;;
           desk) case "${1:-}" in mem) cmd_help desk-mem ;; workspace) cmd_help desk-workspace ;; *) cmd_help desk ;; esac ;;
           *) cmd_help "$cmd" ;;
         esac

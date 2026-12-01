@@ -53,7 +53,7 @@ stdout is the URL and nothing else. Capture it and give the user exactly that UR
 
 Every page has an id, what the commands take (`read`, `edit`, `share`, `rm`, `--slug`), and an address. A new page's id is its name (the last part of its address) when no page anywhere has that id; otherwise the id has a random part (`report-1a2b3c`) and the command says so. Commands take the id or the whole address, so pass whichever the command printed.
 
-When the page is made from another page or artifact (a summary of a report, a page of a canvas's notes), say which with `--made-from <id or address>`: the new page shows "Made from" and that one's title at its top, a link back, and `foldrender read` gives `made_from:` with its title and address. Both show only to people who can read that one now. It must be one the user can read now (theirs, shared with them, or public); otherwise nothing is published and the command exits 2. `foldrender canvas` and `foldrender new sheet|doc|deck|motion` take `--made-from` too.
+When the page is made from another page or artifact (a summary of a report, a page of a canvas's notes), say which with `--made-from <id or address>`: the new page shows "Made from" and that one's title at its top, a link back, and `foldrender read` gives `made_from:` with its title and address. Both show only to people who can read that one now. It must be one the user can read now (theirs, shared with them, or public); otherwise nothing is published and the command exits 2. `foldrender canvas` and `foldrender new sheet|doc|deck|motion|meeting` take `--made-from` too.
 
 `--slug ID` names a new page: its id and the last part of its address are both `ID` (`--slug q3-plan` → `…/artifacts/<login>/q3-plan`). If `ID` is already one of the user's pages, it updates that page. If `ID` is the address of another of the user's pages, nothing is published and the command exits 12 with that page's id, its address and the command to update it: run that command if the user meant that page, or pick another `--slug`. The same goes for a `--name` that is taken. Nothing is ever renamed to `ID-2` behind your back.
 
@@ -187,7 +187,7 @@ Do not open the link in a browser, fetch it with a web tool, or ask the user to 
 
 stdout is a block of facts between `---` lines (title, url, id, updated, size, then `annotations:` and `note:` lines when there are any; `made_from:`, `made_from_title:` and `made_from_url:` when it was made from a page or artifact you can read; `--meta full` adds owner, access, sharing, expiry and type), then the page as Markdown. To see what it was made from, read `made_from`. An image embedded in the page shows as `![alt](asset:N)`. An inline diagram shows as `[SVG asset:N: title]`, followed by the text labels inside it.
 
-A page that names a kind FoldRender does not open there yet answers the error words only — its facts and its body do not come out of that read. A sheet (section 7b), a doc (7c), a deck (7d), a motion (7e) and a design (7f) read as text where the deployment has them on.
+A page that names a kind FoldRender does not open there yet answers the error words only — its facts and its body do not come out of that read. A sheet (section 7b), a doc (7c), a deck (7d), a motion (7e), a design (7f) and a meeting (7g) read as text where the deployment has them on.
 
 A long page stops near 6,000 tokens and ends with how much is left, the command that goes on (`--from N`) and its sections by number. Read one with `--section N` (or its heading), the headings alone with `--outline`, everything with `--all`.
 
@@ -357,6 +357,21 @@ foldrender new design --title "Brand" --theme brand.json    {"accent":"#3b5993",
 ```
 
 `design show` prints a `:root { --fr-bg: ...; --fr-accent: ...; --fr-font-heading: ...; --fr-radius: ...px; }` block: paste it in the page's `<style>` and use `var(--fr-accent)`, `var(--fr-font-body)`, and so on. Read the design's notes (`--json`) before you use it; they are the user's own words on how. A design is copied into a deck or a motion when it is used: changing it later changes nothing already made until it is used again.
+
+## 7g. Meetings: what was said
+
+A meeting is the written record of one meeting: its lines (what was said, each with when, in seconds from the start, and who), its minutes, and the artifacts it goes with (a doc, a canvas). FoldRender does not record or transcribe it: you or the user write the lines (a transcript the user pastes or exports from their meeting tool, or notes as it goes). Its address is where the user reads it, adds lines and writes the minutes.
+
+```
+foldrender new meeting --title "Weekly sync" --started now     empty; stderr says its id and seq (--started 2026-11-30T09:00:00Z too)
+foldrender read <meeting>                                       start, length, speakers, minutes, then [hh:mm:ss] Who: words
+foldrender edit <meeting> --ops lines.json --base 0
+[{"k":"a","coll":"line","n":{"id":"l1","t":5,"end":9,"who":"Ann","text":"Good morning."}},
+ {"k":"a","coll":"line","n":{"id":"l2","t":12.5,"who":"Ben","text":"First, the launch."}},
+ {"k":"s","coll":"meeting","id":"meeting","p":{"summary":"Ship Friday; Ann writes the notes.","links":["q4-plan-ab12"]}}]
+```
+
+A line is `t` (0 to 14,400 seconds: four hours), `end` (optional, after `t`), `who` (optional, at most 80 characters) and `text` (1 to 2,000 characters, kept on one line); at most 5,000 lines and 5 MB in all, 500 changes and 256 KB a batch. Long lines reach the bytes first (2,000 Chinese characters are some 6 KB: at most 43 to a batch, about 870 to a meeting), so send a long transcript in several batches, each against the seq the last one printed. The minutes (`summary`) are plain text or Markdown, at most 20,000 characters; `links` are artifact ids, at most 20. An address's last part is the page's name, not its id (another artifact's id, often someone else's): take the `id:` line that `foldrender read <address>` prints. Someone who only reads the meeting sees the links they may open themselves, as with `made_from`; its owner and collaborators see them all. A line is kept as it was said: it cannot be changed, and only the meeting's owner removes one (`{"k":"d","coll":"line","id":"l1"}`); a batch that tries is refused whole (exit 10). The meeting's record is never removed: set `summary`, `started` or `links` to `null` to clear one. When the user asks for minutes or action items, read the meeting, write them into `summary` (or into the doc it goes with), and say which lines they came from. `foldrender help meeting` has every property.
 
 ## 8. Questions the user answers on the page
 
@@ -555,17 +570,23 @@ A data board (kind `data`) shows the answers of queries its owner runs against t
 
 ```bash
 printf '%s' "$DATABASE_URL" | foldrender data connect --name prod   # prints the connection's id (c + 15 hex)
-foldrender data ls                                                 # id, engine, user@host:port/db, name, can it write
-foldrender data query BOARD QUERY --dry-run                        # run one of a board's queries once, as its owner
+foldrender new data --title Sales                                  # an empty board; prints its address, id and seq on stderr
+foldrender edit BOARD --ops q.json --base SEQ                      # add or change its queries (below)
+foldrender read BOARD                                              # every query with its SQL, last refresh and answer as a table
+foldrender data refresh BOARD QUERY --wait                         # run one now, as its owner, and print the fresh answer
 foldrender data result BOARD QUERY                                 # the board's cached answer; never runs the query
+foldrender data runs BOARD                                         # the refresh history, newest first
+foldrender data query BOARD QUERY --dry-run                        # run one once, as its owner, keeping nothing
+foldrender data ls                                                 # id, engine, user@host:port/db, name, can it write
 foldrender data rm ID                                              # the connection, its password and its answers
 ```
 
 - The connection string holds the password: give it on stdin, never as an argument (the command refuses one), and never print it or put it in a page, a file you publish or a commit. Prefer a read-only database user; `connect` says when the one it signed in as can write. FoldRender keeps the password sealed and never shows it again.
-- The board and its queries are not in the command yet: `POST /api/artifacts {"kind": "data", "title": "Sales"}` makes a board, and its queries are records in its room (`GET`, then `POST /api/artifacts/BOARD/ops` with `{"base": SEQ, "ops": [{"k": "a", "coll": "query", "n": {"id": "q1", "title": "Revenue", "conn": "ID", "sql": "select ...", "certified": true, "refresh_min": 60}}]}`). Only the owner sets a query's `sql`, `conn`, `params`, `refresh_min` and `certified`.
+- A board's queries are records in its room: `q.json` for `foldrender edit BOARD --ops q.json --base SEQ` is `[{"k": "a", "coll": "query", "n": {"id": "q1", "title": "Revenue", "conn": "ID", "sql": "select ...", "certified": true, "refresh_min": 60}}]` (`"k": "s"` with `"id"` and `"p"` changes one, `"k": "d"` removes it; the API is `POST /api/artifacts/BOARD/ops`). Only the owner sets a query's `sql`, `conn`, `params`, `refresh_min` and `certified`. The board's page does the same in a browser: add a query, pick its connection, write its SQL and Save, Refresh now, the connections and the refresh history in its panel. Give the user the board's address to look at it.
+- `foldrender read BOARD` is the board as Markdown: each query (its owner sees every one, a reader the certified ones) with its SQL, its last refresh (and why one failed, to its owner) and its cached answer as a table of at most 100 rows (`foldrender data result` has all of them; a read loads at most 20 answers). It never runs a query, so it can be read as often as needed.
 - Who sees what: the people the board is shared with (anyone, on a public or link board) see certified queries' answers only, never the database, and cannot run a query. Mark a query certified only when the user says its numbers are right.
 - What a query may be: one reading statement, starting with `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `TABLE` or `VALUES` (`DESCRIBE` too on MySQL). Anything else (DDL, writes, `SET`, `CALL`), a MySQL `/*! */` comment, `INTO OUTFILE`, `dblink`, `GET_LOCK` or a session advisory lock is refused before it is counted or sent (the dry run exits 1 and says why). A database with dblink installed is refused outright, however the query spells it — dblink writes past the read-only transaction through a second session and the extension grants it to every account, so the check asks the database's own catalog, not the SQL's text. The account's own privileges are what finally hold for the rest, so still prefer a read-only user.
-- When a query runs: within seconds of being added or changed, then every `refresh_min` minutes (15 at least). Reading a board never runs one. Each runs inside a read-only transaction, rolled back, with a 30 s statement time; an answer holds at most 10,000 rows or 5 MB, and a cut one says so on stderr. 2,000 runs an account a day (exit 4 past it).
+- When a query runs: within seconds of being added or changed, then every `refresh_min` minutes (15 at least), and when its owner refreshes it (`foldrender data refresh`, or Refresh now on its page: at most once a minute a query, exit 4 sooner). Reading a board never runs one. Each runs inside a read-only transaction, rolled back, with a 30 s statement time; an answer holds at most 10,000 rows or 5 MB, and a cut one says so on stderr. 2,000 runs an account a day, every run counted (exit 4 past it). `foldrender data runs BOARD` shows the last 50 runs: when, which query, why (change, schedule, manual), its rows or why it failed.
 - Refused: hosts that are not on the public internet (private, local, cloud metadata), FoldRender's own domains, a host whose name lookup fails, and ports 22, 25, 465, 587, 6379, 11211, 2375, 2376 and other non-database ports. `foldrender help data`.
 
 ## 8g. Pages that keep data: trackers, status boards, review sheets
