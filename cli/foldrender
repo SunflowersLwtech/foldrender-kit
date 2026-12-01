@@ -37,7 +37,7 @@
 
 export LC_ALL=C
 
-FR_CLI_VERSION=0.29.0
+FR_CLI_VERSION=0.30.0
 # The bridge `foldrender bridge` runs (foldrender-bridge.mjs; each released one
 # is served at install/bridge/<its sha256>.mjs): the sha256 of the one this
 # version was made with. A bridge that does not match is not run.
@@ -45,7 +45,7 @@ FR_BRIDGE_SHA256=6b2f5fce09c4c31309dcc2825f3e4d9711cff642fe1e49eb018d636c4d81e05
 # The desk agent `foldrender desk agent` runs (foldrender-desk-agent.mjs; each
 # released one is served at install/desk-agent/<its sha256>.mjs), pinned as
 # the bridge is.
-FR_DESK_AGENT_SHA256=f2dac1abe9ee5cfe6b842b52167dfb9740231ce205748e7da8c79a2aa79bf68d
+FR_DESK_AGENT_SHA256=80ad6c6cf62bec2b37158df1b77081430b739e3be344d1159f040973234d3546
 API="${FOLDRENDER_API:-https://foldrender.dev/artifacts}"
 API="${API%/}"
 MAX_BYTES=5242880
