@@ -37,7 +37,7 @@
 
 export LC_ALL=C
 
-FR_CLI_VERSION=0.30.0
+FR_CLI_VERSION=0.30.1
 # The bridge `foldrender bridge` runs (foldrender-bridge.mjs; each released one
 # is served at install/bridge/<its sha256>.mjs): the sha256 of the one this
 # version was made with. A bridge that does not match is not run.
@@ -45,7 +45,7 @@ FR_BRIDGE_SHA256=6b2f5fce09c4c31309dcc2825f3e4d9711cff642fe1e49eb018d636c4d81e05
 # The desk agent `foldrender desk agent` runs (foldrender-desk-agent.mjs; each
 # released one is served at install/desk-agent/<its sha256>.mjs), pinned as
 # the bridge is.
-FR_DESK_AGENT_SHA256=80ad6c6cf62bec2b37158df1b77081430b739e3be344d1159f040973234d3546
+FR_DESK_AGENT_SHA256=66b91887285500988838281ab013d6bb94684a055c810b9df67768803ebe2f6b
 API="${FOLDRENDER_API:-https://foldrender.dev/artifacts}"
 API="${API%/}"
 MAX_BYTES=5242880
@@ -400,18 +400,53 @@ token_from() {
   esac
 }
 
+# library_open TARGET: true, with PAGE_ID the id its ?open= names, when TARGET
+# is the library's address with ?open=<id>: /artifacts or /artifacts/ on a host
+# (or foldrender.dev / a.foldrender.dev / www.foldrender.dev without a scheme),
+# or that path alone. That is the one address ?open= is read on. On a page's
+# address, a link by id or any other path it named another page than the address
+# does, so a link to one page read another
+# (https://foldrender.dev/artifacts/liu/notes?open=evil-page read evil-page:
+# #777's review, P2 5); there the address is read as it is.
+# The first open= is the one read, as the library reads it (URLSearchParams'
+# get): the last one read a page other than the browser opens (#778's review).
+# A browser also removes ASCII tabs and line breaks before parsing (WHATWG URL)
+# and reads a parameter's name decoded, while this command does neither, so a
+# library link with a tab, CR/LF or %-encoded parameter name is refused rather
+# than read another way (?op<TAB>en=a&open=b or ?%6Fpen=a&open=b opens a in the
+# browser).
+library_open() {
+  local re='^(https?://[^/?#]+|foldrender\.dev|a\.foldrender\.dev|www\.foldrender\.dev)?/artifacts/?\?([^#]*)' q p found=""
+  [[ "$1" =~ $re ]] || return 1
+  case "$1" in
+    *[$'\t\n\r']*) die 2 "$1 is the library's link with a tab or line break, which a browser removes and this command does not: give the page's id or its address" ;;
+  esac
+  q="${BASH_REMATCH[2]}&"
+  while [ -n "$q" ]; do
+    p="${q%%&*}"
+    q="${q#*&}"
+    case "${p%%=*}" in
+      *%*) die 2 "$1 is the library's link with a %-encoded parameter name, which the library reads decoded and this command does not: give the page's id or its address" ;;
+    esac
+    case "$p" in
+      open=*) [ -n "$found" ] || { found=1; PAGE_ID="${p#open=}"; } ;;
+    esac
+  done
+  [ -n "$found" ]
+}
+
 # page_id TARGET: sets PAGE_ID to the id of the page TARGET names, and PAGE_K to
 # its link token when TARGET carries one. TARGET is an id, a link by id
 # (https://foldrender.dev/artifacts/-/<id>, or an old a.foldrender.dev/<id>), a library link
-# (...?open=<id>), a page's address (https://foldrender.dev/artifacts/<owner>/
+# (https://foldrender.dev/artifacts?open=<id>), a page's address (https://foldrender.dev/artifacts/<owner>/
 # [<folder>/]<name>), or the desk app's (https://foldrender.dev/desk, the signed-in
 # account's desk), which the API resolves to its id. Not run in a subshell,
 # because a die inside $(...) would only end the subshell.
 page_id() {
   local path
   PAGE_ID="" PAGE_K="$(token_from "$1")"
+  library_open "$1" && return
   case "$1" in
-    *[?\&]open=*) PAGE_ID="${1#*open=}"; PAGE_ID="${PAGE_ID%%[&#]*}" ;;
     http://*/artifacts/-/*|https://*/artifacts/-/*) PAGE_ID="$(slug_from "$1")" ;;
     http://*/artifacts/*|https://*/artifacts/*)
       path="/artifacts/${1#*/artifacts/}"
@@ -3234,8 +3269,9 @@ cmd_rm() {
 # by id, is used as it is.
 bin_page_id() {
   local path
+  if library_open "$1"; then page_id "$1"; return; fi
   case "$1" in
-    http://*/artifacts/-/*|https://*/artifacts/-/*|*[?\&]open=*) page_id "$1" ;;
+    http://*/artifacts/-/*|https://*/artifacts/-/*) page_id "$1" ;;
     http://*/artifacts/*|https://*/artifacts/*)
       path="/artifacts/${1#*/artifacts/}"
       path="${path%%[?#]*}"
@@ -8740,6 +8776,12 @@ foldrender read PAGE [options]
   how much is left, the command that goes on, and its sections by number.
   A canvas reads as its map first (its cards with their ids, its notes, boxes
   and connectors), then its cards' text in reading order.
+  PAGE is its id, its link by id, its address (key and all), an old
+  a.foldrender.dev link, or the library's link to it (.../artifacts?open=ID).
+  ?open= is read on the library's link alone (the first open=, as the
+  library reads it; a %-encoded parameter name there exits 2): on a page's
+  address or a link by id the address is read as it is, whatever page ?open=
+  names.
   --outline            the headings, numbered, each with its size; on a
                        canvas, the map alone
   --section N|TEXT     one section (its number in the outline, or its heading)
