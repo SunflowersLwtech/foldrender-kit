@@ -37,7 +37,7 @@
 
 export LC_ALL=C
 
-FR_CLI_VERSION=0.30.1
+FR_CLI_VERSION=0.31.0
 # The bridge `foldrender bridge` runs (foldrender-bridge.mjs; each released one
 # is served at install/bridge/<its sha256>.mjs): the sha256 of the one this
 # version was made with. A bridge that does not match is not run.
@@ -45,7 +45,7 @@ FR_BRIDGE_SHA256=6b2f5fce09c4c31309dcc2825f3e4d9711cff642fe1e49eb018d636c4d81e05
 # The desk agent `foldrender desk agent` runs (foldrender-desk-agent.mjs; each
 # released one is served at install/desk-agent/<its sha256>.mjs), pinned as
 # the bridge is.
-FR_DESK_AGENT_SHA256=66b91887285500988838281ab013d6bb94684a055c810b9df67768803ebe2f6b
+FR_DESK_AGENT_SHA256=852d7b954c9b827a526f092db331460e5b43888e7778f904db63c42a6b6725a9
 API="${FOLDRENDER_API:-https://foldrender.dev/artifacts}"
 API="${API%/}"
 MAX_BYTES=5242880
@@ -1709,8 +1709,26 @@ cmd_export() {
 # private_beta) and still deletes: its login is the saved account's or the one
 # given, and the server deletes the caller's own and no other.
 cmd_account() {
-  [ "${1:-}" = delete ] || die 2 "usage: foldrender account delete [--confirm LOGIN]"
-  shift
+  case "${1:-}" in
+    delete) shift; account_delete "$@" ;;
+    lang) shift; account_lang "$@" ;;
+    *) die 2 "usage: foldrender account delete [--confirm LOGIN] | foldrender account lang en|zh" ;;
+  esac
+}
+
+# account lang en|zh: the account's one UI language, the same on every surface
+# (the manager, the desk, the workspace rail). Only an explicit choice changes
+# it; nothing derives it from the browser per page. POST /a/lang, JSON.
+account_lang() {
+  local lang="${1:-}"
+  case "$lang" in en|zh) ;; *) die 2 "usage: foldrender account lang en|zh" ;; esac
+  require_token
+  api_auth POST /a/lang -H "Content-Type: application/json" --data "{\"lang\":\"$lang\"}"
+  expect_2xx
+  printf 'The account UI language is now %s. Every page of the app draws in it.\n' "$lang"
+}
+
+account_delete() {
   local confirm="" typed="" login="" pages="" tokens=""
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -8694,7 +8712,7 @@ foldrender publishes HTML pages as links and reads pages back as text.
   bridge --page PAGE   connect an agent (or --session NAME) to the page's sidebar
   put FILE / get ID / files  shared files: upload (dedupe), download, ls/share/mv/rm
   rm PAGE... / open PAGE / upgrade [--year] / billing  delete, open, Pro & billing
-  login / logout / whoami / auth / team / export [FILE] / account delete / version
+  login / logout / whoami / auth / team / export [FILE] / account delete|lang / version
 PAGE is a page's address, its id, or an old a.foldrender.dev link; --json prints
 the API's answer. More: foldrender help COMMAND (or --help), help choices, help exit.
 EOF
@@ -10014,6 +10032,11 @@ foldrender account delete [--confirm LOGIN]
   Run foldrender export first to keep a copy.
   With --service mem, an account no longer in the desk memory's private beta
   still deletes (its own login only; nothing else of it can be read there).
+foldrender account lang en|zh
+  Sets the account's one UI language: the manager, the desk and the workspace
+  rail all draw in it. Only this explicit choice changes it; until one is made,
+  the language is the first desk's (the browser's when that desk was made),
+  else English. The account menu's language buttons do the same in a browser.
 EOF
     ;;
     versions|restore|undo|log|diff) cat <<'EOF'
