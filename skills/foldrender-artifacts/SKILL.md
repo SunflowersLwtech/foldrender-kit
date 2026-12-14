@@ -1,6 +1,6 @@
 ---
 name: foldrender-artifacts
-description: Publish an HTML page (a report, diagram, explainer or dashboard) as a link the user can open on any device, put several pages on one canvas (a board of cards with notes and connectors), and read FoldRender pages and canvases back as clean text, with the foldrender command. Use when the user asks to share this page or report, publish this HTML, give me a link, make it viewable on my phone, or put these pages on one board or canvas (发个链接, 分享给别人看, 手机上看, 放到一块画布上). Also use whenever the user pastes a foldrender.dev/artifacts/… or a.foldrender.dev link or asks to look at, read, summarize or discuss a page or artifact there (看看这个页面, 读一下这个 artifact, 这个链接里写了什么), including private pages that need a GitHub sign-in. Read them with foldrender read, not a browser or web fetch. Also use it when the user asks what notes, comments or annotations they (or collaborators) left on a page (看我在页面上的批注, 我的评论), and when a page should ask the user to decide something with a tap, or to read what they chose (做成选择题, 让我在页面上选, 我选了什么).
+description: Publish an HTML page (report, diagram, explainer, dashboard) as a link openable on any device, put pages on one canvas, and read FoldRender pages and canvases back as clean text with the foldrender command. Use when asked to share this page, publish this HTML, give me a link, make it viewable on my phone, or put pages on one board or canvas (发个链接, 分享给别人看, 手机上看, 放到一块画布上); on any foldrender.dev/artifacts or a.foldrender.dev link or to read, summarize or discuss a page there, private ones needing GitHub sign-in included (看看这个页面, 读一下这个 artifact, 链接里写了什么); on their notes or comments (看我在页面上的批注, 我的评论); on tap-questions and what was chosen (做成选择题, 让我在页面上选, 我选了什么). Also make, edit, read and export the seven room kinds with foldrender new/edit/read/export, and on requests for them — sheet 表格/电子表格/spreadsheet, doc 协同文档, deck 幻灯片/演示/PPT/slides, motion 动画/animation, meeting 会议记录/纪要/minutes/transcript, design 设计主题/品牌外观/theme, data 数据看板/数据库报表/data board. Read pages with foldrender read, never a browser or web fetch.
 ---
 
 # FoldRender Artifacts
@@ -53,7 +53,7 @@ stdout is the URL and nothing else. Capture it and give the user exactly that UR
 
 Every page has an id, what the commands take (`read`, `edit`, `share`, `rm`, `--slug`), and an address. A new page's id is its name (the last part of its address) when no page anywhere has that id; otherwise the id has a random part (`report-1a2b3c`) and the command says so. Commands take the id or the whole address, so pass whichever the command printed.
 
-When the page is made from another page or artifact (a summary of a report, a page of a canvas's notes), say which with `--made-from <id or address>`: the new page shows "Made from" and that one's title at its top, a link back, and `foldrender read` gives `made_from:` with its title and address. Both show only to people who can read that one now. It must be one the user can read now (theirs, shared with them, or public); otherwise nothing is published and the command exits 2. `foldrender canvas` and `foldrender new sheet|doc|deck|motion|meeting` take `--made-from` too.
+When the page is made from another page or artifact (a summary of a report, a page of a canvas's notes), say which with `--made-from <id or address>`: the new page shows "Made from" and that one's title at its top, a link back, and `foldrender read` gives `made_from:` with its title and address. Both show only to people who can read that one now. It must be one the user can read now (theirs, shared with them, or public); otherwise nothing is published and the command exits 2. `foldrender canvas` and `foldrender new sheet|doc|deck|motion|meeting|design|data` take `--made-from` too.
 
 `--slug ID` names a new page: its id and the last part of its address are both `ID` (`--slug q3-plan` → `…/artifacts/<login>/q3-plan`). If `ID` is already one of the user's pages, it updates that page. If `ID` is the address of another of the user's pages, nothing is published and the command exits 12 with that page's id, its address and the command to update it: run that command if the user meant that page, or pick another `--slug`. The same goes for a `--name` that is taken. Nothing is ever renamed to `ID-2` behind your back.
 
@@ -114,7 +114,13 @@ foldrender diff <page> [REV [REV]]   rev A to B as a unified diff of the read te
 foldrender restore <page> REV        put that revision back as the next commit (a kept version id works too)
 foldrender undo <page>               put back the revision before the current (undo again to return)
 foldrender rm <page> --rev REV       delete one version's body (its ?v= link then says it was deleted)
+foldrender body <page>               the kept versions' bodies, a line a version: its id, rev,
+                                     when, bytes, title, and its ?v=<id> rendering link (--json the API's answer)
+foldrender body <page> REV|ID [--out FILE]   that version's stored HTML on stdout (--out writes it to
+                                     a file, never over one that exists); a gone body exits 1
 ```
+
+To compare two versions by eye, open their `?v=<version id>` links side by side in two browser windows: `?v=` takes a kept version's id directly, no tag needed first, and `foldrender body <page>` lists each version's link. To put the two side by side on a canvas, save each body (`foldrender body <page> REV --out old.html`, `--out new.html`) and make the canvas of the two files (`foldrender canvas old.html new.html`) — a canvas card named by a page address shows the page's current body, not a `?v=` version. `foldrender diff` compares them as text; the two links compare them visually, layout and all.
 
 A change can be held aside before anyone sees it, named, and published with others:
 

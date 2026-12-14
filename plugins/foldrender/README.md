@@ -3,7 +3,9 @@
 Publish a self-contained HTML page (a report, a diagram, an explainer, a dashboard) as a link
 that opens on a phone, a tablet or a computer, and choose who can see it. Put several pages on
 one canvas with notes and connectors, ask the reader to answer a question with a tap, and read
-FoldRender pages, comments and answers back as clean text.
+FoldRender pages, comments and answers back as clean text. Beyond pages and canvases it also
+works with spreadsheets, collaborative docs, slide decks, short animations, meeting records,
+design themes and data boards over your own database.
 
 It works wherever your coding tool can run a command, including sessions that use an API key,
 a cloud provider or zero data retention.
@@ -17,6 +19,23 @@ a cloud provider or zero data retention.
 
 One skill, `foldrender-artifacts`, which teaches Claude Code how to use the `foldrender` command:
 publish and update pages, share them, put them on a canvas, and read pages, comments and answers.
+It also covers the other artifact kinds, each made with `foldrender new …` and read, changed and
+exported with `foldrender read` / `edit` / `export`:
+
+- **Sheets** — spreadsheets with tabs, formulas and dropdowns; import xlsx/csv, edit cells in
+  batches, export xlsx/csv; the user edits live at the link with anyone it is shared with.
+- **Docs** — rich text people edit together in a browser; read as Markdown, update with
+  `foldrender doc put`, export docx/md/html.
+- **Decks** — slide decks with a theme and speaker notes; build slides in batches, export
+  PowerPoint from the CLI (PowerPoint or PDF from the deck's page).
+- **Motion** — short animated scenes on a timeline; the MP4 is exported in the user's browser
+  from the motion's page, never on the server.
+- **Meetings** — the written record of a meeting: lines, minutes and linked artifacts.
+  FoldRender does not record or transcribe; you or the user supply the transcript or notes.
+- **Designs** — the user's look (colours, fonts, corner, logo) to apply to pages, decks and
+  motions instead of inventing one.
+- **Data boards** — read-only queries against the user's own PostgreSQL or MySQL, shown as
+  tables that stay current and can be shared without giving anyone the database.
 
 ## Install
 

@@ -37,7 +37,7 @@
 
 export LC_ALL=C
 
-FR_CLI_VERSION=0.31.0
+FR_CLI_VERSION=0.32.0
 # The bridge `foldrender bridge` runs (foldrender-bridge.mjs; each released one
 # is served at install/bridge/<its sha256>.mjs): the sha256 of the one this
 # version was made with. A bridge that does not match is not run.
@@ -45,7 +45,7 @@ FR_BRIDGE_SHA256=6b2f5fce09c4c31309dcc2825f3e4d9711cff642fe1e49eb018d636c4d81e05
 # The desk agent `foldrender desk agent` runs (foldrender-desk-agent.mjs; each
 # released one is served at install/desk-agent/<its sha256>.mjs), pinned as
 # the bridge is.
-FR_DESK_AGENT_SHA256=852d7b954c9b827a526f092db331460e5b43888e7778f904db63c42a6b6725a9
+FR_DESK_AGENT_SHA256=26359ab31d50463ad3f77136b4d7026443220d6ace8567f66e15f524b20714f9
 API="${FOLDRENDER_API:-https://foldrender.dev/artifacts}"
 API="${API%/}"
 MAX_BYTES=5242880
@@ -2389,6 +2389,101 @@ cmd_diff() {
     return 0
   fi
   cat "$TMP/body"
+}
+
+# body PAGE [REV|ID] [--out FILE]: the stored bodies of the page's kept
+# versions (the owner's alone, as the log's are). With no revision: a line a
+# kept version — its id, revision, when, bytes and title — and the ?v=<id>
+# link that renders it in the browser (?v= takes a version id directly, no
+# tag needed; two such links side by side compare versions by eye). With a
+# revision number or a kept version's id: that version's stored HTML on
+# stdout, or written to FILE with --out (never over one that exists). A body
+# that is gone is a 410, said as diff and rm --rev say it (exit 1).
+cmd_body() {
+  local target="" what="" out="" as_json="" obj id rev when size title url base k sep
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --out) need $# "$1"; out="$2"; shift 2 ;;
+      --json) as_json=1; shift ;;
+      -*) die 2 "unknown option: $1" ;;
+      *) if [ -z "$target" ]; then target="$1"; elif [ -z "$what" ]; then what="$1"; else die 2 "body takes a page and at most one revision or version id"; fi; shift ;;
+    esac
+  done
+  [ -n "$target" ] || die 2 "usage: foldrender body PAGE [REV|ID] [--out FILE] [--json]"
+  require_token
+  page_id "$target"
+  check_slug "$PAGE_ID"
+  if [ -n "$what" ]; then
+    # A kept version's id as the log shows it (v<16 hex>), or bare; a revision
+    # is digits (as restore reads them).
+    case "$what" in
+      v[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) what="${what#v}" ;;
+    esac
+    case "$what" in
+      ''|*[!0-9a-f]*) die 2 "not a revision or version id: $what (see: foldrender body $target)" ;;
+    esac
+    [ -z "$as_json" ] || die 2 "--json goes with the list: foldrender body PAGE --json"
+    [ -z "$out" ] || [ ! -e "$out" ] || die 1 "$out already exists; choose another name"
+    api_auth GET "/api/artifacts/$PAGE_ID/versions/$what"
+    [ "$STATUS" != 404 ] || die 7 "no version $what of $PAGE_ID (see: foldrender log $target)"
+    if [ "$STATUS" = 410 ]; then
+      die 1 "that version's body is gone ($(json_field gone)); its log entry stays (foldrender log $target)"
+    fi
+    expect_2xx
+    if [ -n "$out" ]; then
+      cp "$TMP/body" "$out.part" 2>/dev/null && mv -f "$out.part" "$out" || die 1 "could not write $out"
+      printf '%s\n' "$out"
+    else
+      cat "$TMP/body"
+    fi
+    return 0
+  fi
+  [ -z "$out" ] || die 2 "--out goes with a revision or version id: foldrender body PAGE REV|ID --out FILE"
+  # The JSON answer: each kept version's own revision is in it (the text
+  # variant has no per-version rev), read as json_version_id reads it.
+  ACCEPT="application/json"
+  api_auth GET "/api/artifacts/$PAGE_ID/versions"
+  [ "$STATUS" != 404 ] || die 7 "no page named $PAGE_ID among yours"
+  expect_2xx
+  if [ -n "$as_json" ]; then
+    cat "$TMP/body"
+    printf '\n'
+    return 0
+  fi
+  if [ "$(json_get len versions 2>/dev/null "$TMP/body" || echo 0)" = 0 ]; then
+    printf 'no kept version bodies yet (a publish keeps the body it replaces)\n'
+    return 0
+  fi
+  # The page's address, for each version's ?v= link (as open reads it). Its
+  # query is dropped and the link token (?k=) kept: a pinned ?v= of the address
+  # is not the version asked for here.
+  cp "$TMP/body" "$TMP/versions"
+  ACCEPT="text/plain"
+  read_get "/api/artifacts/$PAGE_ID?format=meta"
+  [ "$STATUS" = 200 ] || read_fail "$PAGE_ID"
+  url="$(sed -n 's/^url: *//p' "$TMP/body" | head -n 1 | tr -d '\r\"')"
+  case "$url" in
+    http*) ;;
+    *) die 1 "the server did not say where $PAGE_ID is" ;;
+  esac
+  base="${url%%[?#]*}"
+  k="$(token_from "$url")"
+  sep="?"
+  [ -z "$k" ] || { base="$base?k=$k"; sep="&"; }
+  printf '%s is at rev %s; kept version bodies, newest first:\n' "$target" "$(json_get raw rev 2>/dev/null "$TMP/versions")"
+  json_get items versions 2>/dev/null "$TMP/versions" | while IFS= read -r obj; do
+    [ -n "$obj" ] || continue
+    printf '%s\n' "$obj" > "$TMP/version"
+    id="$(json_get str id 2>/dev/null "$TMP/version")"
+    rev="$(json_get raw rev 2>/dev/null "$TMP/version" || true)"
+    when="$(json_get str published_at 2>/dev/null "$TMP/version" || true)"
+    when="${when/T/ }"; when="${when:0:16}"
+    size="$(json_get raw size 2>/dev/null "$TMP/version" || true)"
+    title="$(json_get str title 2>/dev/null "$TMP/version" || true)"
+    title="$(printf '%s' "$title" | tr '\t\r\n' '   ')"
+    printf 'v%s  rev %-4s %s  %7s  %s  %s%sv=%s\n' "$id" "${rev:--}" "$when" "$size" "$title" "$base" "$sep" "$id"
+  done
+  printf 'read one: foldrender body %s REV|ID (--out FILE saves it); open two ?v= links side by side to compare by eye\n' "$target"
 }
 
 # restore PAGE REV|VERSION: that revision (by number, or by a kept version's
@@ -8705,7 +8800,7 @@ foldrender publishes HTML pages as links and reads pages back as text.
   share PAGE...        +login -login --public --link --private, then who can what:
                        --view/--comment/--edit LOGIN|team:NAME --pin REV; team (help team)
   mv PAGE NEWNAME      move a page (its old address redirects); merge A --into B
-  log PAGE             the page's history (`versions`); restore REV; undo; diff; rm --rev
+  log PAGE             history (`versions`); restore REV; undo; diff; body; rm --rev
   canvas FILE|PAGE...  cards (up to 24), shapes, frames, timelines; canvas edit CANVAS
   answers PAGE         answers to the page's questions (data-fr-choice); --wait
   desk / thread / pack / data  desk, messages, context packs, data boards' databases
@@ -10039,7 +10134,7 @@ foldrender account lang en|zh
   else English. The account menu's language buttons do the same in a browser.
 EOF
     ;;
-    versions|restore|undo|log|diff) cat <<'EOF'
+    versions|restore|undo|log|diff|body) cat <<'EOF'
 foldrender log PAGE            the page's history, a line a revision: when, who · client,
                                +added/-removed, its message, gone: once a body is gone;
                                `versions` is its old name. A page keeps the bodies of its
@@ -10047,6 +10142,19 @@ foldrender log PAGE            the page's history, a line a revision: when, who 
                                folded into one line. A page of 100 rows at a time: the
                                last line says how to ask for the ones before it
                                (--before REV, as it names).
+foldrender body PAGE           the kept versions' bodies, a line a version: its id, rev,
+                               when, bytes, title, and the ?v=<id> link that renders it
+                               in the browser (?v= takes a version id directly, no tag
+                               needed; open two such links side by side to compare
+                               versions by eye, or save both bodies with --out and put
+                               the two files on a canvas: a card named by a page
+                               address shows the current body, not a ?v= version).
+                               --json prints the API's answer as it is
+foldrender body PAGE REV|ID [--out FILE]   that version's stored HTML on stdout (a
+                               revision number or a kept version's id, v<16 hex> as
+                               the log shows it); --out writes it to a file, never
+                               over one that exists. A body that is gone exits 1,
+                               as diff's and rm --rev's; its log entry stays
 foldrender diff PAGE [REV [REV]] [--html]   rev A to B as a unified diff (the text a
                                read gives, or the stored HTML with --html); with no
                                revisions, the one before the current against it
@@ -10247,7 +10355,7 @@ help_asked() {
       --confirm|--token|--timeout|--after|--notify|--ack|--to|--idempotency-key|--page|--agent|--dir|\
       --desk|--role|--context|--suggest|--option|--deadline|--product|--state|--device|--minutes|--session|\
       --next|--at|--match|--until|--reply-url|--lang|--done|--token-file|--log|--cli|--api|\
-      --repo|--source|--basis|--expires|--visibility|--scope|--output|-q|--query) skip=1 ;;
+      --repo|--source|--basis|--expires|--visibility|--scope|--output|--out|-q|--query) skip=1 ;;
       --link) [ "$cmd" != canvas ] || skip=1 ;;
     esac
   done
@@ -10258,7 +10366,7 @@ main() {
   local cmd="${1:-help}"
   [ $# -eq 0 ] || shift
   case "$cmd" in
-    login|logout|auth|account|export|whoami|publish|edit|share|mv|move|merge|list|ls|read|cat|versions|restore|undo|canvas|answers|desk|pack|bridge|rm|delete|open|upgrade|billing|data|version|new|doc|design|put|get|files)
+    login|logout|auth|account|export|whoami|publish|edit|share|mv|move|merge|list|ls|read|cat|versions|body|restore|undo|canvas|answers|desk|pack|bridge|rm|delete|open|upgrade|billing|data|version|new|doc|design|put|get|files)
       if help_asked "$cmd" "$@"; then
         case "$cmd" in
           list) cmd_help ls ;;
@@ -10302,6 +10410,7 @@ main() {
     read|cat) cmd_read "$@" ;;
     log|versions) cmd_log "$@" ;;
     diff) cmd_diff "$@" ;;
+    body) cmd_body "$@" ;;
     restore) cmd_restore "$@" ;;
     undo) cmd_undo "$@" ;;
     tag) cmd_tag "$@" ;;
@@ -10355,7 +10464,7 @@ while [ $# -gt 0 ]; do
     --desk|--role|--context|--suggest|--option|--deadline|--product|--state|--device|--minutes|--session|\
     --next|--at|--match|--until|--reply-url|--lang|--done|--mesh-cli|--mcp|--id|--folder|\
     --key|--text-file|--kind|--by|--via|--ref|--parent|--channel|--machine|--agent|--limit|\
-    --goal|--thread|--file|--text|--label|--ops|--undo|--tab|--visibility|--scope|--output|-q|--query)
+    --goal|--thread|--file|--text|--label|--ops|--undo|--tab|--visibility|--scope|--output|--out|-q|--query)
       ARGS+=("$1"); skip=1; shift ;;
     *) [ -n "$first" ] || case "$1" in -*) ;; *) first="$1" ;; esac; ARGS+=("$1"); shift ;;
   esac
