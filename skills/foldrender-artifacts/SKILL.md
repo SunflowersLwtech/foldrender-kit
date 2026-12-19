@@ -670,11 +670,11 @@ foldrender put <file> [--folder F] [--name N] [--visibility private|link|shared|
 ### Download (`get`)
 
 ```
-foldrender get <id|url> [-o PATH] [--raw]
+foldrender get <id|url> [-o PATH] [--raw] [--force]
 ```
 
 - Fetches file metadata and its direct data-plane `download_url` (`*--u.foldrender.dev/f/<id>`), then streams the raw bytes directly.
-- `-o PATH` writes to `PATH` and prints `PATH` to stdout (`-o -` or `--raw` streams raw bytes directly to stdout). Without `-o` or `--raw`, piped stdout receives raw bytes and an interactive terminal saves to `./<filename>`.
+- `-o PATH` writes to `PATH` and prints `PATH` to stdout (`-o -` or `--raw` streams raw bytes directly to stdout). Without `-o` or `--raw`, piped stdout receives raw bytes and an interactive terminal saves to a sanitized `./<filename>` (refusing to overwrite an existing file unless `-o PATH` or `--force` is given).
 - Public files and `?token=` link URLs can be downloaded without signing in.
 
 ### Manage (`files`)
