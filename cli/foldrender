@@ -8482,19 +8482,20 @@ cmd_put() {
   printf '%s\n' "$card_url"
 }
 
-# get ID|URL [-o PATH] [--raw]
+# get ID|URL [-o PATH] [--raw] [--force]
 cmd_get() {
-  local target="" out="" raw="" id tok q download_url fname bytes
+  local target="" out="" explicit_out="" raw="" force="" id tok q download_url fname clean dl_tmp dest bytes
   while [ $# -gt 0 ]; do
     case "$1" in
-      -o|--output) [ $# -ge 2 ] || die 2 "$1 needs a value"; out="$2"; shift 2 ;;
-      -o=*|--output=*) out="${1#*=}"; shift ;;
+      -o|--output) [ $# -ge 2 ] && [ -n "$2" ] || die 2 "$1 needs a value"; out="$2"; explicit_out=1; shift 2 ;;
+      -o=*|--output=*) out="${1#*=}"; [ -n "$out" ] || die 2 "${1%%=*} needs a value"; explicit_out=1; shift ;;
       --raw) raw=1; shift ;;
+      -f|--force) force=1; shift ;;
       -*) die 2 "unknown option: $1" ;;
       *) [ -z "$target" ] || die 2 "get takes one file id or URL (got extra argument: $1)"; target="$1"; shift ;;
     esac
   done
-  [ -n "$target" ] || die 2 "usage: foldrender get ID|URL [-o PATH] [--raw]"
+  [ -n "$target" ] || die 2 "usage: foldrender get ID|URL [-o PATH] [--raw] [--force]"
   id="$(file_id_from "$target")"
   tok="$(file_token_from "$target")"
   q=""
@@ -8513,24 +8514,57 @@ cmd_get() {
   [ -n "$download_url" ] || die 1 "file metadata response missing download_url"
   fname="$(json_get str name "$TMP/fobj" 2>/dev/null || true)"
 
-  if [ -n "$raw" ] || [ "$out" = "-" ] || { [ -z "$out" ] && [ ! -t 1 ]; }; then
+  if [ -n "$raw" ] || [ "$out" = "-" ] || { [ -z "$explicit_out" ] && [ ! -t 1 ]; }; then
     curl -fsSL --connect-timeout 15 --max-time 600 "$download_url" 2>"$TMP/err" \
       || die 6 "download failed ($(curl_error))"
     return 0
   fi
 
-  if [ -z "$out" ]; then
-    out="$(basename "${fname:-$id}")"
-    case "$out" in ''|.|..|/*) out="$id" ;; esac
+  if [ -z "$explicit_out" ]; then
+    if [ -n "$fname" ]; then
+      clean="$(printf '%s' "$fname" | LC_ALL=C tr -d '[:cntrl:]/\\')"
+      if [ "$clean" != "$fname" ]; then
+        out="$id"
+      else
+        out="$(basename -- "$fname")"
+        while :; do
+          case "$out" in
+            .*|-*) out="${out#?}" ;;
+            *) break ;;
+          esac
+        done
+      fi
+    else
+      out="$id"
+    fi
+    case "$out" in ''|.|..|/*|.*|-*) out="$id" ;; esac
+    case "$out" in ''|.|..|/*|.*|-*) out="download" ;; esac
+    dest="./$out"
+    if [ -z "$force" ] && { [ -e "$dest" ] || [ -L "$dest" ]; }; then
+      die 1 "$dest already exists; pass -o PATH or --force to overwrite"
+    fi
+  else
+    dest="$out"
   fi
+
+  dl_tmp="$TMP/download"
+  rm -f "$dl_tmp"
   STATUS="$(curl -sS -L --connect-timeout 15 --max-time 600 \
-    -D "$TMP/dl_headers" -o "$out" -w '%{http_code}' \
-    "$download_url" 2>"$TMP/err")" || { rm -f "$out"; die 6 "download failed ($(curl_error))"; }
+    -D "$TMP/dl_headers" -o "$dl_tmp" -w '%{http_code}' \
+    "$download_url" 2>"$TMP/err")" || die 6 "download failed ($(curl_error))"
   case "$STATUS" in
     2??) ;;
-    *) rm -f "$out"; die 1 "download failed (HTTP $STATUS)" ;;
+    *) die 1 "download failed (HTTP $STATUS)" ;;
   esac
-  bytes="$(wc -c < "$out" | tr -d ' ')"
+  bytes="$(wc -c < "$dl_tmp" | tr -d ' ')"
+  if [ -z "$explicit_out" ] && [ -z "$force" ]; then
+    ( set -C; cat -- "$dl_tmp" > "$dest" ) 2>/dev/null \
+      || die 1 "$dest already exists; pass -o PATH or --force to overwrite"
+  elif [ -c "$dest" ] || [ -p "$dest" ]; then
+    cat -- "$dl_tmp" > "$dest" || die 1 "failed to write $dest"
+  else
+    mv -f -- "$dl_tmp" "$dest" || die 1 "failed to save to $dest"
+  fi
   note "saved ${fname:-$id} ($(size_text "$bytes")) to $out"
   printf '%s\n' "$out"
 }
@@ -10289,14 +10323,16 @@ Examples: foldrender put metrics.csv --folder datasets/q4 --visibility link
 EOF
     ;;
     get) cat <<'EOF'
-foldrender get ID|URL [-o PATH] [--raw]
+foldrender get ID|URL [-o PATH] [--raw] [--force]
   Fetches file metadata and its direct data-plane download_url (*--u.foldrender.dev),
   then streams the raw bytes directly.
   -o, --output PATH    write bytes to PATH (- for stdout); prints PATH to stdout
   --raw                stream raw bytes directly to stdout
-  Without -o or --raw: streams raw bytes to stdout when piped, or saves to
-  ./<filename> when stdout is a terminal. Public and ?token= link URLs work
-  without signing in.
+  -f, --force          overwrite an existing ./<filename> when -o is omitted
+  Without -o or --raw: streams raw bytes to stdout when piped, or saves to a
+  sanitized ./<filename> when stdout is a terminal (refusing to overwrite an
+  existing file unless -o or --force is given). Public and ?token= link URLs
+  work without signing in.
 Examples: foldrender get f-abc12345 -o metrics.csv
           foldrender get https://foldrender.dev/artifacts/f/f-abc12345 --raw | head
 EOF
