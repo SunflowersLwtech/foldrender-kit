@@ -37,7 +37,7 @@
 
 export LC_ALL=C
 
-FR_CLI_VERSION=0.32.0
+FR_CLI_VERSION=0.33.0
 # The bridge `foldrender bridge` runs (foldrender-bridge.mjs; each released one
 # is served at install/bridge/<its sha256>.mjs): the sha256 of the one this
 # version was made with. A bridge that does not match is not run.
@@ -1964,6 +1964,7 @@ publish_one() {
   UPLOAD_TYPE=text/html
   case "$(printf '%s' "$file" | tr 'A-Z' 'a-z')" in
     *.md|*.markdown|*.mdown|*.mkd) UPLOAD_TYPE=text/markdown ;;
+    *.iui) UPLOAD_TYPE=text/x-iui ;;
   esac
   bytes="$(wc -c < "$src" | tr -d ' ')"
   [ "$bytes" -gt 0 ] || die 2 "the page is empty: $file"
@@ -8823,7 +8824,10 @@ foldrender publish FILE...|- [options]
   and the commands to change, read or delete the page.
   A Markdown file (.md, .markdown) is published as the page made of it, as the
   iOS app does: headings, lists, task lists, tables and code (up to 256 KB).
-  Publishing the same file again updates the same page. A retry never makes a
+  An IUI file (.iui) is published as an interactive page: Markdown + JSX
+  components + %%js blocks the reader's browser compiles into a live UI
+  (sliders, steppers, charts) — sandboxed, no network. read gives the .iui
+  back. Publishing the same file again updates the same page. A retry never makes a
   second page: each publish carries an Idempotency-Key, sent again on a retry
   (a dropped connection is retried twice by itself).
   --private            only you (the default for a new page); on a page that

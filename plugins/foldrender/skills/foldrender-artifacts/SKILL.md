@@ -87,6 +87,8 @@ Use `-` to publish from stdin: `foldrender publish - < page.html`.
 
 A Markdown file (`.md`, `.markdown`) is published as the page made of it, the way the FoldRender iOS app publishes one: `foldrender publish notes.md`. Headings, lists, task lists, tables, code and quotes become the page's HTML, and `read` gives them back as Markdown with its sections. The title is the front matter's `title:`, else the first `# ` heading, unless `--title` names one. Up to 256 KB; a larger file, or a page with styling of its own, publish as HTML.
 
+**An `.iui` file is published as an interactive page.** IUI is a small format — Markdown plus JSX components plus `%%js` blocks — that the reader's browser compiles and renders as a live interface: `foldrender publish scaler.iui`. Use it when a page needs a real control (a slider, a stepper, a chart that recomputes) instead of static HTML you would hand-write; the runtime sandboxes the model-authored JS (no network, no DOM beyond its own tree). `read` gives the `.iui` source back. Compose with the shipped components — `<card>`, `<stat>`, `<metric>`, `<slider bind=…>`, `<stepper>`, `<checkbox>`, `<barchart>`, `<linechart>`, `<diff>` — each looks right with no props. Example: `<slider bind="n" min="1" max="20" value="{n}"/>` with `%%js set("n",7); %%` before it. The format and component list are in the foldrender-iui repo (github.com/SunflowersLwtech/foldrender-iui).
+
 ## 4. Iterate on the same link
 
 Publish the same file path again and the command updates the same URL. Keep the file path stable while you work.
