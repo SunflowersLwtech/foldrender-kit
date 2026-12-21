@@ -45,7 +45,7 @@ FR_BRIDGE_SHA256=6b2f5fce09c4c31309dcc2825f3e4d9711cff642fe1e49eb018d636c4d81e05
 # The desk agent `foldrender desk agent` runs (foldrender-desk-agent.mjs; each
 # released one is served at install/desk-agent/<its sha256>.mjs), pinned as
 # the bridge is.
-FR_DESK_AGENT_SHA256=26359ab31d50463ad3f77136b4d7026443220d6ace8567f66e15f524b20714f9
+FR_DESK_AGENT_SHA256=182890ea685e6dd623585567a996b616139a9377f6301c5c96d8689919cc3402
 API="${FOLDRENDER_API:-https://foldrender.dev/artifacts}"
 API="${API%/}"
 MAX_BYTES=5242880
@@ -3963,9 +3963,11 @@ cmd_read() {
   # Signed in, a read brings the page's annotations as they are (notes,
   # highlighted passages, boxes, handwriting as recognized) in a Notes section at
   # its end, and says how many in its facts: an agent asked about them has them
-  # without knowing to ask. The server shows them to the page's owner and
-  # collaborators only, and tells anyone else that it does. (--html asks for the
-  # stored HTML alone, without these parts.)
+  # without knowing to ask. A reply comes indented under its note; a thread
+  # someone resolved is left out (the API's resolved=1 has no option here yet).
+  # The server shows them to the page's owner and collaborators only, and tells
+  # anyone else that it does. (--html asks for the stored HTML alone, without
+  # these parts.)
   if [ -z "$notes" ] && [ -z "$nonotes" ] && [ -n "$TOKEN" ]; then
     part="$part&notes=1"
   fi
@@ -8557,6 +8559,12 @@ cmd_get() {
     *) die 1 "download failed (HTTP $STATUS)" ;;
   esac
   bytes="$(wc -c < "$dl_tmp" | tr -d ' ')"
+  # A directory for a destination (-o DIR, or --force where ./<name> is one)
+  # would take the file under its temp name: mv puts it inside as "download",
+  # exits 0, and the directory is what gets printed.
+  if [ -d "$dest" ]; then
+    die 1 "$dest is a directory; pass -o PATH naming the file to write"
+  fi
   if [ -z "$explicit_out" ] && [ -z "$force" ]; then
     ( set -C; cat -- "$dl_tmp" > "$dest" ) 2>/dev/null \
       || die 1 "$dest already exists; pass -o PATH or --force to overwrite"
@@ -8565,7 +8573,9 @@ cmd_get() {
   else
     mv -f -- "$dl_tmp" "$dest" || die 1 "failed to save to $dest"
   fi
-  note "saved ${fname:-$id} ($(size_text "$bytes")) to $out"
+  # The name as written (sanitised), never the server's own bytes: one with a
+  # control character in it would reach the terminal otherwise.
+  note "saved $out ($(size_text "$bytes"))"
   printf '%s\n' "$out"
 }
 
@@ -8942,7 +8952,8 @@ foldrender read PAGE [options]
   passages with their comments, boxes and handwriting as recognized, each with
   its author, in a Notes section at the end (a canvas: in its map), and the
   facts say how many. Only the owner and collaborators see them; anyone else
-  is told so.
+  is told so. A reply comes indented under its note; a thread someone
+  resolved is left out (the command has no option to include one yet).
   A page with questions (data-fr-choice) shows each where it stands, and,
   signed in as its owner or a collaborator, an Answers section at the end
   (foldrender answers PAGE for those alone, or to wait for them).
@@ -10331,8 +10342,8 @@ foldrender get ID|URL [-o PATH] [--raw] [--force]
   -f, --force          overwrite an existing ./<filename> when -o is omitted
   Without -o or --raw: streams raw bytes to stdout when piped, or saves to a
   sanitized ./<filename> when stdout is a terminal (refusing to overwrite an
-  existing file unless -o or --force is given). Public and ?token= link URLs
-  work without signing in.
+  existing file unless -o or --force is given). A directory is never the
+  destination. Public and ?token= link URLs work without signing in.
 Examples: foldrender get f-abc12345 -o metrics.csv
           foldrender get https://foldrender.dev/artifacts/f/f-abc12345 --raw | head
 EOF
