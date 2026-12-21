@@ -45,7 +45,7 @@ FR_BRIDGE_SHA256=6b2f5fce09c4c31309dcc2825f3e4d9711cff642fe1e49eb018d636c4d81e05
 # The desk agent `foldrender desk agent` runs (foldrender-desk-agent.mjs; each
 # released one is served at install/desk-agent/<its sha256>.mjs), pinned as
 # the bridge is.
-FR_DESK_AGENT_SHA256=26359ab31d50463ad3f77136b4d7026443220d6ace8567f66e15f524b20714f9
+FR_DESK_AGENT_SHA256=182890ea685e6dd623585567a996b616139a9377f6301c5c96d8689919cc3402
 API="${FOLDRENDER_API:-https://foldrender.dev/artifacts}"
 API="${API%/}"
 MAX_BYTES=5242880
@@ -3963,9 +3963,11 @@ cmd_read() {
   # Signed in, a read brings the page's annotations as they are (notes,
   # highlighted passages, boxes, handwriting as recognized) in a Notes section at
   # its end, and says how many in its facts: an agent asked about them has them
-  # without knowing to ask. The server shows them to the page's owner and
-  # collaborators only, and tells anyone else that it does. (--html asks for the
-  # stored HTML alone, without these parts.)
+  # without knowing to ask. A reply comes indented under its note; a thread
+  # someone resolved is left out (the API's resolved=1 has no option here yet).
+  # The server shows them to the page's owner and collaborators only, and tells
+  # anyone else that it does. (--html asks for the stored HTML alone, without
+  # these parts.)
   if [ -z "$notes" ] && [ -z "$nonotes" ] && [ -n "$TOKEN" ]; then
     part="$part&notes=1"
   fi
@@ -8482,19 +8484,20 @@ cmd_put() {
   printf '%s\n' "$card_url"
 }
 
-# get ID|URL [-o PATH] [--raw]
+# get ID|URL [-o PATH] [--raw] [--force]
 cmd_get() {
-  local target="" out="" raw="" id tok q download_url fname bytes
+  local target="" out="" explicit_out="" raw="" force="" id tok q download_url fname clean dl_tmp dest bytes
   while [ $# -gt 0 ]; do
     case "$1" in
-      -o|--output) [ $# -ge 2 ] || die 2 "$1 needs a value"; out="$2"; shift 2 ;;
-      -o=*|--output=*) out="${1#*=}"; shift ;;
+      -o|--output) [ $# -ge 2 ] && [ -n "$2" ] || die 2 "$1 needs a value"; out="$2"; explicit_out=1; shift 2 ;;
+      -o=*|--output=*) out="${1#*=}"; [ -n "$out" ] || die 2 "${1%%=*} needs a value"; explicit_out=1; shift ;;
       --raw) raw=1; shift ;;
+      -f|--force) force=1; shift ;;
       -*) die 2 "unknown option: $1" ;;
       *) [ -z "$target" ] || die 2 "get takes one file id or URL (got extra argument: $1)"; target="$1"; shift ;;
     esac
   done
-  [ -n "$target" ] || die 2 "usage: foldrender get ID|URL [-o PATH] [--raw]"
+  [ -n "$target" ] || die 2 "usage: foldrender get ID|URL [-o PATH] [--raw] [--force]"
   id="$(file_id_from "$target")"
   tok="$(file_token_from "$target")"
   q=""
@@ -8513,25 +8516,66 @@ cmd_get() {
   [ -n "$download_url" ] || die 1 "file metadata response missing download_url"
   fname="$(json_get str name "$TMP/fobj" 2>/dev/null || true)"
 
-  if [ -n "$raw" ] || [ "$out" = "-" ] || { [ -z "$out" ] && [ ! -t 1 ]; }; then
+  if [ -n "$raw" ] || [ "$out" = "-" ] || { [ -z "$explicit_out" ] && [ ! -t 1 ]; }; then
     curl -fsSL --connect-timeout 15 --max-time 600 "$download_url" 2>"$TMP/err" \
       || die 6 "download failed ($(curl_error))"
     return 0
   fi
 
-  if [ -z "$out" ]; then
-    out="$(basename "${fname:-$id}")"
-    case "$out" in ''|.|..|/*) out="$id" ;; esac
+  if [ -z "$explicit_out" ]; then
+    if [ -n "$fname" ]; then
+      clean="$(printf '%s' "$fname" | LC_ALL=C tr -d '[:cntrl:]/\\')"
+      if [ "$clean" != "$fname" ]; then
+        out="$id"
+      else
+        out="$(basename -- "$fname")"
+        while :; do
+          case "$out" in
+            .*|-*) out="${out#?}" ;;
+            *) break ;;
+          esac
+        done
+      fi
+    else
+      out="$id"
+    fi
+    case "$out" in ''|.|..|/*|.*|-*) out="$id" ;; esac
+    case "$out" in ''|.|..|/*|.*|-*) out="download" ;; esac
+    dest="./$out"
+    if [ -z "$force" ] && { [ -e "$dest" ] || [ -L "$dest" ]; }; then
+      die 1 "$dest already exists; pass -o PATH or --force to overwrite"
+    fi
+  else
+    dest="$out"
   fi
+
+  dl_tmp="$TMP/download"
+  rm -f "$dl_tmp"
   STATUS="$(curl -sS -L --connect-timeout 15 --max-time 600 \
-    -D "$TMP/dl_headers" -o "$out" -w '%{http_code}' \
-    "$download_url" 2>"$TMP/err")" || { rm -f "$out"; die 6 "download failed ($(curl_error))"; }
+    -D "$TMP/dl_headers" -o "$dl_tmp" -w '%{http_code}' \
+    "$download_url" 2>"$TMP/err")" || die 6 "download failed ($(curl_error))"
   case "$STATUS" in
     2??) ;;
-    *) rm -f "$out"; die 1 "download failed (HTTP $STATUS)" ;;
+    *) die 1 "download failed (HTTP $STATUS)" ;;
   esac
-  bytes="$(wc -c < "$out" | tr -d ' ')"
-  note "saved ${fname:-$id} ($(size_text "$bytes")) to $out"
+  bytes="$(wc -c < "$dl_tmp" | tr -d ' ')"
+  # A directory for a destination (-o DIR, or --force where ./<name> is one)
+  # would take the file under its temp name: mv puts it inside as "download",
+  # exits 0, and the directory is what gets printed.
+  if [ -d "$dest" ]; then
+    die 1 "$dest is a directory; pass -o PATH naming the file to write"
+  fi
+  if [ -z "$explicit_out" ] && [ -z "$force" ]; then
+    ( set -C; cat -- "$dl_tmp" > "$dest" ) 2>/dev/null \
+      || die 1 "$dest already exists; pass -o PATH or --force to overwrite"
+  elif [ -c "$dest" ] || [ -p "$dest" ]; then
+    cat -- "$dl_tmp" > "$dest" || die 1 "failed to write $dest"
+  else
+    mv -f -- "$dl_tmp" "$dest" || die 1 "failed to save to $dest"
+  fi
+  # The name as written (sanitised), never the server's own bytes: one with a
+  # control character in it would reach the terminal otherwise.
+  note "saved $out ($(size_text "$bytes"))"
   printf '%s\n' "$out"
 }
 
@@ -8908,7 +8952,8 @@ foldrender read PAGE [options]
   passages with their comments, boxes and handwriting as recognized, each with
   its author, in a Notes section at the end (a canvas: in its map), and the
   facts say how many. Only the owner and collaborators see them; anyone else
-  is told so.
+  is told so. A reply comes indented under its note; a thread someone
+  resolved is left out (the command has no option to include one yet).
   A page with questions (data-fr-choice) shows each where it stands, and,
   signed in as its owner or a collaborator, an Answers section at the end
   (foldrender answers PAGE for those alone, or to wait for them).
@@ -10289,14 +10334,16 @@ Examples: foldrender put metrics.csv --folder datasets/q4 --visibility link
 EOF
     ;;
     get) cat <<'EOF'
-foldrender get ID|URL [-o PATH] [--raw]
+foldrender get ID|URL [-o PATH] [--raw] [--force]
   Fetches file metadata and its direct data-plane download_url (*--u.foldrender.dev),
   then streams the raw bytes directly.
   -o, --output PATH    write bytes to PATH (- for stdout); prints PATH to stdout
   --raw                stream raw bytes directly to stdout
-  Without -o or --raw: streams raw bytes to stdout when piped, or saves to
-  ./<filename> when stdout is a terminal. Public and ?token= link URLs work
-  without signing in.
+  -f, --force          overwrite an existing ./<filename> when -o is omitted
+  Without -o or --raw: streams raw bytes to stdout when piped, or saves to a
+  sanitized ./<filename> when stdout is a terminal (refusing to overwrite an
+  existing file unless -o or --force is given). A directory is never the
+  destination. Public and ?token= link URLs work without signing in.
 Examples: foldrender get f-abc12345 -o metrics.csv
           foldrender get https://foldrender.dev/artifacts/f/f-abc12345 --raw | head
 EOF
