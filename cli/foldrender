@@ -37,7 +37,7 @@
 
 export LC_ALL=C
 
-FR_CLI_VERSION=0.33.0
+FR_CLI_VERSION=0.34.0
 # The bridge `foldrender bridge` runs (foldrender-bridge.mjs; each released one
 # is served at install/bridge/<its sha256>.mjs): the sha256 of the one this
 # version was made with. A bridge that does not match is not run.
@@ -45,7 +45,12 @@ FR_BRIDGE_SHA256=6b2f5fce09c4c31309dcc2825f3e4d9711cff642fe1e49eb018d636c4d81e05
 # The desk agent `foldrender desk agent` runs (foldrender-desk-agent.mjs; each
 # released one is served at install/desk-agent/<its sha256>.mjs), pinned as
 # the bridge is.
-FR_DESK_AGENT_SHA256=182890ea685e6dd623585567a996b616139a9377f6301c5c96d8689919cc3402
+FR_DESK_AGENT_SHA256=9c4548cf511bbb9ca02fa3518c1f531a61fb07a5b918d267aef08b4d1b70cdf3
+# The capture daemon `foldrender desk capture` runs (foldrender-capture.mjs;
+# each released one is served at install/capture/<its sha256>.mjs), pinned as
+# the bridge and the desk agent are. FOLDRENDER_CAPTURE names a local copy
+# instead (the same override FOLDRENDER_BRIDGE and FOLDRENDER_DESK_AGENT give).
+FR_CAPTURE_SHA256=e881f415a20569a3614ffd6c943b58e11d030a472295e91fe72b7723f728dbaa
 API="${FOLDRENDER_API:-https://foldrender.dev/artifacts}"
 API="${API%/}"
 MAX_BYTES=5242880
@@ -6043,8 +6048,315 @@ cmd_desk() {
       cat "$TMP/body"
       [ "$mode" != json ] || printf '\n'
       ;;
+    records)
+      # The room's full message log (what a capture daemon sent), oldest
+      # first: --since N reads only seq > N, so the last read's seq goes in
+      # the next one; nothing is skipped or repeated.
+      local since="" rsession="" rlimit="" rq=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --since) need $# "$1"; case "$2" in ''|*[!0-9]*) die 2 "--since is the seq an earlier read printed (a number)" ;; esac; since="$2"; shift 2 ;;
+          --session) need $# "$1"; rsession="$2"; shift 2 ;;
+          --limit) need $# "$1"; case "$2" in ''|*[!0-9]*) die 2 "--limit is a number (at most 500)" ;; esac; rlimit="$2"; shift 2 ;;
+          --help|-h) cmd_help desk-records; return 0 ;;
+          *) die 2 "desk records [--since N] [--session S] [--limit N] [--json]" ;;
+        esac
+      done
+      rq="${since:+since=$since}"
+      [ -z "$rsession" ] || rq="$rq${rq:+&}session=$(urlencode "$rsession")"
+      [ -z "$rlimit" ] || rq="$rq${rq:+&}limit=$rlimit"
+      [ "$mode" = json ] && ACCEPT="application/json" || ACCEPT="text/plain"
+      desk2_api GET "/records${rq:+?$rq}"
+      [ "${STATUS#2}" != "$STATUS" ] || desk2_fail
+      cat "$TMP/body"
+      [ "$mode" != json ] || printf '\n'
+      ;;
+    attention)
+      # What waits on the owner longest: prompts no answer followed (an
+      # orphan after 10 minutes), the cards and tasks the desk app merges in.
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --help|-h) cmd_help desk-records; return 0 ;;
+          *) die 2 "desk attention [--json]" ;;
+        esac
+      done
+      [ "$mode" = json ] && ACCEPT="application/json" || ACCEPT="text/plain"
+      desk2_api GET /attention
+      [ "${STATUS#2}" != "$STATUS" ] || desk2_fail
+      cat "$TMP/body"
+      [ "$mode" != json ] || printf '\n'
+      ;;
+    tasks) cmd_desk_tasks "$mode" "$@"; return ;;
+    context) cmd_desk_context "$mode" "$@"; return ;;
+    coverage)
+      # What each capture source can and cannot record (its holes), as the
+      # daemon declared them at startup.
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --help|-h) cmd_help desk-records; return 0 ;;
+          *) die 2 "desk coverage [--json]" ;;
+        esac
+      done
+      [ "$mode" = json ] && ACCEPT="application/json" || ACCEPT="text/plain"
+      desk2_api GET /coverage
+      [ "${STATUS#2}" != "$STATUS" ] || desk2_fail
+      cat "$TMP/body"
+      [ "$mode" != json ] || printf '\n'
+      ;;
+    capture) cmd_desk_capture "$@"; return ;;
     *) die 2 "unknown desk command: $sub (foldrender help desk)" ;;
   esac
+}
+
+# foldrender desk tasks ...: tasks made from messages (the record stream's
+# user_message a task names with --source-msg), each with a discussion under
+# it and a status the desk checks the moves of. Same token as the desk's
+# cards; the paths are this desk's (desk_api).
+cmd_desk_tasks() {
+  local mode="$1" op="${2:-list}"
+  shift
+  [ $# -eq 0 ] || shift
+  case "$op" in --help|-h|help) cmd_help desk-tasks; return 0 ;; esac
+  # A leading option names a filter for the listing, not a sub-command.
+  case "$op" in -*) set -- "$op" "$@"; op=list ;; esac
+  case "$op" in
+    list)
+      local assignee="" tstatus="" tlimit="" tq=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --assignee) need $# "$1"; case "$2" in me|mine) ;; *) die 2 "--assignee is me (assigned to the owner) or mine (started by the owner)" ;; esac; assignee="$2"; shift 2 ;;
+          --status) need $# "$1"; case "$2" in todo|in_progress|done|backlog|closed) ;; *) die 2 "--status is todo, in_progress, done, backlog or closed" ;; esac; tstatus="$2"; shift 2 ;;
+          --limit) need $# "$1"; case "$2" in ''|*[!0-9]*) die 2 "--limit is a number (at most 200)" ;; esac; tlimit="$2"; shift 2 ;;
+          --help|-h) cmd_help desk-tasks; return 0 ;;
+          *) die 2 "desk tasks list [--assignee me|mine] [--status S] [--limit N] [--json]" ;;
+        esac
+      done
+      tq="${assignee:+assignee=$assignee}"
+      [ -z "$tstatus" ] || tq="$tq${tq:+&}status=$tstatus"
+      [ -z "$tlimit" ] || tq="$tq${tq:+&}limit=$tlimit"
+      [ "$mode" = json ] && ACCEPT="application/json" || ACCEPT="text/plain"
+      desk2_api GET "/tasks${tq:+?$tq}"
+      [ "${STATUS#2}" != "$STATUS" ] || desk2_fail
+      cat "$TMP/body"
+      [ "$mode" != json ] || printf '\n'
+      ;;
+    new)
+      local ttitle="" tmsg="" tchannel="" tassignee=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --title) need $# "$1"; ttitle="$2"; shift 2 ;;
+          --source-msg) need $# "$1"; tmsg="$2"; shift 2 ;;
+          --channel) need $# "$1"; tchannel="$2"; shift 2 ;;
+          --assignee) need $# "$1"; tassignee="$2"; shift 2 ;;
+          --help|-h) cmd_help desk-tasks; return 0 ;;
+          *) die 2 "desk tasks new --title T [--source-msg ID] [--channel C] [--assignee A]" ;;
+        esac
+      done
+      [ -n "$ttitle" ] || die 2 "desk tasks new needs --title: the task in a sentence"
+      printf '{"title":%s%s%s%s}' "$(json_arg "$ttitle")" "${tmsg:+,\"source_msg_id\":$(json_arg "$tmsg")}" "${tchannel:+,\"channel\":$(json_arg "$tchannel")}" "${tassignee:+,\"assignee\":$(json_arg "$tassignee")}" > "$TMP/req"
+      desk2_api POST /tasks -H "Content-Type: application/json" --data-binary "@$TMP/req"
+      [ "${STATUS#2}" != "$STATUS" ] || desk2_fail
+      [ "$mode" = json ] && { cat "$TMP/body"; printf '\n'; return 0; }
+      json_get str id
+      printf '\n'
+      ;;
+    show)
+      local tid="${1:-}"
+      [ $# -eq 0 ] || shift
+      case "$tid" in ''|*[!A-Za-z0-9_-]*) die 2 "desk tasks show ID (the id desk tasks new printed)" ;; esac
+      [ $# -eq 0 ] || die 2 "desk tasks show ID takes no options"
+      ACCEPT="application/json"
+      desk2_api GET "/tasks/$tid"
+      [ "${STATUS#2}" != "$STATUS" ] || desk2_fail
+      cat "$TMP/body"; printf '\n'
+      ;;
+    reply)
+      local tid="${1:-}" ttext="" tby=""
+      [ $# -eq 0 ] || shift
+      case "$tid" in ''|*[!A-Za-z0-9_-]*) die 2 "desk tasks reply ID --text TEXT (the id desk tasks new printed)" ;; esac
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --text) need $# "$1"; ttext="$2"; shift 2 ;;
+          --by) need $# "$1"; tby="$2"; shift 2 ;;
+          --help|-h) cmd_help desk-tasks; return 0 ;;
+          *) die 2 "desk tasks reply ID --text TEXT [--by NAME]" ;;
+        esac
+      done
+      [ "$ttext" != - ] || ttext="$(cat)"
+      [ -n "$ttext" ] || die 2 "desk tasks reply ID --text TEXT (or --text - for standard input)"
+      printf '{"text":%s%s}' "$(json_arg "$ttext")" "${tby:+,\"author\":$(json_arg "$tby")}" > "$TMP/req"
+      desk2_api POST "/tasks/$tid/reply" -H "Content-Type: application/json" --data-binary "@$TMP/req"
+      [ "${STATUS#2}" != "$STATUS" ] || desk2_fail
+      [ "$mode" = json ] && { cat "$TMP/body"; printf '\n'; return 0; }
+      printf 'replied to %s\n' "$tid"
+      ;;
+    status)
+      local tid="${1:-}" tst="${2:-}"
+      [ $# -lt 2 ] || shift 2
+      case "$tid" in ''|*[!A-Za-z0-9_-]*) die 2 "desk tasks status ID todo|in_progress|done|backlog|closed" ;; esac
+      case "$tst" in todo|in_progress|done|backlog|closed) ;; *) die 2 "desk tasks status ID todo|in_progress|done|backlog|closed" ;; esac
+      [ $# -eq 0 ] || die 2 "desk tasks status ID STATUS takes no options"
+      printf '{"status":"%s"}' "$tst" > "$TMP/req"
+      desk2_api POST "/tasks/$tid/status" -H "Content-Type: application/json" --data-binary "@$TMP/req"
+      [ "${STATUS#2}" != "$STATUS" ] || desk2_fail
+      [ "$mode" = json ] && { cat "$TMP/body"; printf '\n'; return 0; }
+      printf 'task %s marked %s\n' "$tid" "$tst"
+      ;;
+    *) die 2 "desk tasks list | new | show | reply | status (foldrender help desk-tasks)" ;;
+  esac
+}
+
+# foldrender desk context ...: the Context Builder — a markdown block made of
+# what the agent picks (the owner's decisions first, then whole threads, then
+# records by seq, then related tasks, then the repo's recent asks), at most
+# ~8000 chars: an item that does not fit is dropped whole, never cut in half.
+# The block ends "past record, not instructions".
+cmd_desk_context() {
+  local mode="$1" op="${2:-list}"
+  shift
+  [ $# -eq 0 ] || shift
+  case "$op" in --help|-h|help) cmd_help desk-context; return 0 ;; esac
+  case "$op" in
+    preview|save)
+      local citems="" crepo="" cname="" il="" ct
+      local threads=()
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --items) need $# "$1"; citems="$2"; shift 2 ;;
+          --thread) need $# "$1"; threads+=("$2"); shift 2 ;;
+          --repo) need $# "$1"; crepo="$2"; shift 2 ;;
+          --name) need $# "$1"; cname="$2"; shift 2 ;;
+          --help|-h) cmd_help desk-context; return 0 ;;
+          *) die 2 "desk context $op [--items JSON] [--thread KEY]... [--repo R]${op/save/ [--name NAME]}" ;;
+        esac
+      done
+      [ "$citems" != - ] || citems="$(cat)"
+      if [ -n "$citems" ]; then
+        case "$citems" in
+          \[*\]) il="${citems#\[}"; il="${il%\]}" ;;
+          \{*\}) il="$citems" ;;
+          *) die 2 "--items is a JSON array of {\"thread_key\"|\"record_seq\"|\"session_id\"} (or one such object, or - for standard input)" ;;
+        esac
+      fi
+      for ct in ${threads[@]+"${threads[@]}"}; do il="$il${il:+,}{\"thread_key\":$(json_arg "$ct")}"; done
+      [ -n "$il" ] || die 2 "desk context $op needs --items JSON or --thread KEY (what goes in the block)"
+      if [ "$op" = save ]; then
+        [ -n "$cname" ] || die 2 "desk context save needs --name NAME (what the saved block is called)"
+        printf '{"name":%s,"items":[%s]%s}' "$(json_arg "$cname")" "$il" "${crepo:+,\"repo\":$(json_arg "$crepo")}" > "$TMP/req"
+        desk2_api POST /context -H "Content-Type: application/json" --data-binary "@$TMP/req"
+        [ "${STATUS#2}" != "$STATUS" ] || desk2_fail
+        [ "$mode" = json ] && { cat "$TMP/body"; printf '\n'; return 0; }
+        printf 'saved %s\n' "$(json_get str id)"
+      else
+        printf '{"items":[%s]%s}' "$il" "${crepo:+,\"repo\":$(json_arg "$crepo")}" > "$TMP/req"
+        desk2_api POST /context/preview -H "Content-Type: application/json" --data-binary "@$TMP/req"
+        [ "${STATUS#2}" != "$STATUS" ] || desk2_fail
+        [ "$mode" = json ] && { cat "$TMP/body"; printf '\n'; return 0; }
+        # The block itself on stdout, to paste into a session.
+        json_get str body
+        printf '\n'
+      fi
+      ;;
+    list)
+      local climit=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --limit) need $# "$1"; case "$2" in ''|*[!0-9]*) die 2 "--limit is a number" ;; esac; climit="$2"; shift 2 ;;
+          --help|-h) cmd_help desk-context; return 0 ;;
+          *) die 2 "desk context list [--limit N] [--json]" ;;
+        esac
+      done
+      [ "$mode" = json ] && ACCEPT="application/json" || ACCEPT="text/plain"
+      desk2_api GET "/context${climit:+?limit=$climit}"
+      [ "${STATUS#2}" != "$STATUS" ] || desk2_fail
+      cat "$TMP/body"
+      [ "$mode" != json ] || printf '\n'
+      ;;
+    show)
+      local cid="${1:-}"
+      [ $# -eq 0 ] || shift
+      case "$cid" in ''|*[!A-Za-z0-9_-]*) die 2 "desk context show ID (the id desk context save printed)" ;; esac
+      [ $# -eq 0 ] || die 2 "desk context show ID takes no options"
+      ACCEPT="application/json"
+      desk2_api GET "/context/$cid"
+      [ "${STATUS#2}" != "$STATUS" ] || desk2_fail
+      [ "$mode" = json ] && { cat "$TMP/body"; printf '\n'; return 0; }
+      # GET /context/<id> answers {context:{…}}: the body is one level in.
+      json_get raw context > "$TMP/ctx" || die 1 "the server did not say what that context holds"
+      json_get str body "$TMP/ctx"
+      printf '\n'
+      ;;
+    rm)
+      local cid="${1:-}"
+      [ $# -eq 0 ] || shift
+      case "$cid" in ''|*[!A-Za-z0-9_-]*) die 2 "desk context rm ID (the id desk context save printed)" ;; esac
+      [ $# -eq 0 ] || die 2 "desk context rm ID takes no options"
+      desk2_api DELETE "/context/$cid"
+      [ "${STATUS#2}" != "$STATUS" ] || desk2_fail
+      [ "$mode" = json ] && { cat "$TMP/body"; printf '\n'; return 0; }
+      printf 'removed %s\n' "$cid"
+      ;;
+    *) die 2 "desk context preview | save | list | show | rm (foldrender help desk-context)" ;;
+  esac
+}
+
+# foldrender desk capture ...: the local capture daemon
+# (foldrender-capture.mjs), fetched once and checked against
+# FR_CAPTURE_SHA256 as the desk agent is (install_base). It tails this
+# machine's agent transcripts (--mode watch, the default) or drives an ACP
+# agent (--mode acp --agent CMD), and sends what they said to the desk's
+# record stream, redacted, in batches of at most 200, each message kept once
+# (its native id). Its token is a desk token (frdk_, role feed or agent): a
+# 600 --token-file, FOLDRENDER_DESK_TOKEN, or the sign-in (handed over in the
+# environment, as the bridge's is, never on a command line).
+cmd_desk_capture() {
+  local node_major file cache url got token_file=""
+  local args=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --mode) need $# "$1"; case "$2" in watch|acp) ;; *) die 2 "--mode is watch (tail this machine's transcripts) or acp (drive an ACP agent)" ;; esac; args+=(--mode "$2"); shift 2 ;;
+      --once) args+=(--once); shift ;;
+      --interval) need $# "$1"; case "$2" in ''|*[!0-9]*) die 2 "--interval is a number of seconds" ;; esac; [ "$2" -ge 1 ] || die 2 "--interval is at least 1 second"; args+=(--interval "$(( $2 * 1000 ))"); shift 2 ;;
+      --agent) need $# "$1"; args+=(--agent "$2"); shift 2 ;;
+      --session) need $# "$1"; args+=(--session "$2"); shift 2 ;;
+      --token-file) need $# "$1"; [ -f "$2" ] || die 2 "no file $2"; args+=(--token-file "$2"); token_file=1; shift 2 ;;
+      --help|-h) cmd_help desk-capture; return 0 ;;
+      *) die 2 "desk capture: unknown option $1 (foldrender help desk-capture)" ;;
+    esac
+  done
+  command -v node >/dev/null 2>&1 || die 2 "desk capture needs Node 20 or later (https://nodejs.org); it is not installed"
+  node_major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null)"
+  case "$node_major" in ''|*[!0-9]*) node_major=0 ;; esac
+  [ "$node_major" -ge 20 ] || die 2 "desk capture needs Node 20 or later; this is $(node -v 2>/dev/null)"
+  if [ -n "${FOLDRENDER_CAPTURE:-}" ]; then
+    file="$FOLDRENDER_CAPTURE"
+    [ -f "$file" ] || die 2 "FOLDRENDER_CAPTURE=$file is not a file"
+  else
+    # Every released daemon is served under its own sha256: an unpinned
+    # download would run whatever the host serves (the bridge and the desk
+    # agent are never fetched that way either).
+    [ -n "$FR_CAPTURE_SHA256" ] || die 1 "the capture daemon is not released with this foldrender ($FR_CLI_VERSION) yet; update foldrender (curl -fsSL ${API%/artifacts}/install.sh | sh), or point FOLDRENDER_CAPTURE at a local foldrender-capture.mjs"
+    cache="${XDG_CACHE_HOME:-$HOME/.cache}/foldrender"
+    file="$cache/capture-$FR_CAPTURE_SHA256.mjs"
+    if [ ! -f "$file" ] || [ "$(sha256_of "$file")" != "$FR_CAPTURE_SHA256" ]; then
+      mkdir -p "$cache" || die 1 "cannot make $cache"
+      url="$(install_base)/install/capture/$FR_CAPTURE_SHA256.mjs"
+      curl -fsS -L --max-redirs 3 --connect-timeout 15 --max-time 120 -o "$TMP/capture.mjs" "$url" 2>"$TMP/err" || die 6 "cannot fetch the capture daemon from $url ($(curl_error))"
+      got="$(sha256_of "$TMP/capture.mjs")"
+      [ "$got" = "$FR_CAPTURE_SHA256" ] || die 1 "the capture daemon at $url is not the one this foldrender ($FR_CLI_VERSION) runs; update foldrender: curl -fsSL ${API%/artifacts}/install.sh | sh"
+      mv "$TMP/capture.mjs" "$file" || die 1 "cannot write $file"
+    fi
+  fi
+  # No token file and no desk token in the environment: the sign-in goes over
+  # in the environment, as the bridge's does (never on a command line).
+  if [ -z "$token_file" ] && [ -z "${FOLDRENDER_DESK_TOKEN:-}" ]; then
+    require_token
+    export FOLDRENDER_TOKEN="$TOKEN"
+  fi
+  # The daemon's own process from here (signals reach it), and nothing of
+  # this run left behind.
+  rm -rf "$TMP"
+  exec node "$file" --api "$API" --desk "$DESK_ID" ${args[@]+"${args[@]}"}
 }
 
 # A machine's name on the desk: 1 to 32 letters, digits, dots, underscores and
@@ -6205,7 +6517,7 @@ mem_fail() {
 
 cmd_desk_mem() {
   case "${1:-}" in --help|-h|help) cmd_help desk-mem; return 0 ;; esac
-  local sub="${1:-status}" mode=text a q="" limit="" kind="" basis="" repo="" file="" key="" text="" source="" by="" via="" at="" ref="" session="" agent="" machine="" expires=""
+  local sub="${1:-status}" mode=text a q="" limit="" kind="" basis="" repo="" file="" key="" text="" source="" by="" via="" at="" ref="" session="" agent="" machine="" expires="" asof=""
   [ $# -eq 0 ] || shift
   [ "$sub" != install ] || { cmd_desk_mem_install "$@"; return; }
   [ "$sub" != todo ] || { cmd_desk_mem_todo "$@"; return; }
@@ -6224,6 +6536,7 @@ cmd_desk_mem() {
       --by) need $# "$1"; by="$2"; shift 2 ;;
       --via) need $# "$1"; via="$2"; shift 2 ;;
       --at) need $# "$1"; at="$(desk_when "$2")"; shift 2 ;;
+      --as-of) need $# "$1"; asof="$(desk_when "$2")"; shift 2 ;;
       --ref) need $# "$1"; ref="$2"; shift 2 ;;
       --session) need $# "$1"; session="$2"; shift 2 ;;
       --agent) need $# "$1"; agent="$2"; shift 2 ;;
@@ -6313,7 +6626,9 @@ cmd_desk_mem() {
       # change, a note or an ask. Never a decision (the API refuses one):
       # those come only from the owner's answers on the desk.
       kind="${kind:-note}"; basis="${basis:-inferred}"
-      [ -n "${text:-}" ] || die 2 "desk mem note TEXT --kind K --basis B --source S [--quote-file F] [--at WHEN] [--expires WHEN]"
+      # The text as the first argument (as the help example shows), or --text.
+      [ -n "${text:-}" ] || text="${1:-}"
+      [ -n "$text" ] || die 2 "desk mem note TEXT --kind K --basis B --source S [--quote-file F] [--at WHEN] [--expires WHEN]"
       local quote=""
       [ -z "$file" ] || quote="$(cat "$file")"
       printf '{"kind":%s,"basis":%s,"source":%s,"quote":%s,"text":%s%s%s}' "$(json_arg "$kind")" "$(json_arg "$basis")" "$(json_arg "${source:-cli}")" "$(json_arg "$quote")" "$(json_arg "$text")" "$(mem_opt at "$at")" "${expires:+,\"expires_at\":$(json_arg "$expires")}" > "$TMP/req"
@@ -6376,6 +6691,37 @@ cmd_desk_mem() {
       api POST "/api/desk/mem/obs/hide" -H "$(desk_auth)" -H "Content-Type: application/json" --data-binary "@$TMP/req"
       [ "${STATUS#2}" != "$STATUS" ] || mem_fail
       printf 'hidden: %s\n' "$source"
+      ;;
+    graph)
+      # The memory as a graph: decisions, notes, sessions and entities as
+      # nodes; mention, decide, supersede and reopen as edges. --as-of reads
+      # it as it was then (what was retired by then is left out).
+      local qs=""
+      [ -z "$repo" ] || qs="repo=$(urlencode "$repo")"
+      [ -z "$asof" ] || qs="$qs${qs:+&}as_of=$(urlencode "$asof")"
+      [ -z "$limit" ] || qs="$qs${qs:+&}limit=$(urlencode "$limit")"
+      api GET "/api/desk/mem/graph${qs:+?$qs}" -H "$(desk_auth)"
+      [ "${STATUS#2}" != "$STATUS" ] || mem_fail
+      cat "$TMP/body"; printf '\n'
+      ;;
+    fresh)
+      # An item's freshness: confirm keeps it fresh (and resets its confirmed
+      # time), stale marks it dated, retire takes it out of the graph and the
+      # injection. A decision or an owner's answer is read-only: stale or
+      # retire on one is refused (403).
+      local fid="${1:-}" faction="${2:-}"
+      case "$fid" in ''|*[!0-9]*) die 2 "desk mem fresh ID confirm|stale|retire (the item's id, as desk mem search prints it)" ;; esac
+      case "$faction" in confirm|stale|retire) ;; *) die 2 "desk mem fresh ID confirm|stale|retire" ;; esac
+      [ $# -le 2 ] || die 2 "desk mem fresh ID ACTION takes nothing more"
+      printf '{"id":%s,"action":"%s"}' "$fid" "$faction" > "$TMP/req"
+      api POST "/api/desk/mem/obs/fresh" -H "$(desk_auth)" -H "Content-Type: application/json" --data-binary "@$TMP/req"
+      [ "${STATUS#2}" != "$STATUS" ] || mem_fail
+      [ "$mode" = json ] && { cat "$TMP/body"; printf '\n'; return 0; }
+      case "$faction" in
+        confirm) printf 'obs %s fresh again (confirmed)\n' "$fid" ;;
+        stale) printf 'obs %s marked stale\n' "$fid" ;;
+        retire) printf 'obs %s retired\n' "$fid" ;;
+      esac
       ;;
     *) die 2 "unknown desk mem command: $sub (foldrender help desk-mem)" ;;
   esac
@@ -9157,6 +9503,28 @@ foldrender desk COMMAND [--desk ID] [--json]
                        (the sidebar asking for a bridge here) came to; exit 1:
                        not running
   agent uninstall [--keep-token] | agent run [--detach]
+  records [--since N] [--session S] [--limit N]
+                       the room's full message log (what the capture daemons
+                       sent: every prompt, reply, tool call and turn), oldest
+                       first; --since N reads only what is newer than that seq
+                       (help desk-records)
+  attention            what waits on the owner longest: prompts no answer
+                       followed (an orphan after 10 minutes), with the open
+                       cards and tasks (help desk-records)
+  tasks list | new | show | reply | status
+                       tasks made from messages, each with its discussion and
+                       status (help desk-tasks)
+  context preview | save | list | show | rm
+                       the Context Builder: a markdown block of what you pick
+                       (decisions, threads, records, tasks), ~8000 chars, an
+                       item that does not fit dropped whole (help desk-context)
+  coverage             what each capture source can and cannot record (its
+                       holes), as its daemon declared them (help desk-records)
+  capture [--mode watch|acp] [--once] [--interval S] [--agent CMD]
+                       on this machine, the local capture daemon: tails the
+                       agents' transcripts (watch) or drives an ACP agent
+                       (acp) and sends what they said to records, redacted
+                       (help desk-capture)
   The same KEY again changes the thing (its revision goes up; an answer to an
   older revision is refused). Anything that looks like a secret (a key, a
   token, a link's ?k=) is refused whole; links go to foldrender.dev,
@@ -9260,6 +9628,147 @@ Examples: foldrender desk card gw-caps --question "Raise the two monthly caps?" 
           foldrender desk mark 12 doing --key gw-caps --result "raising them now" --correct
 EOF
     ;;
+    desk-records|records) cat <<'EOF'
+foldrender desk records [--since N] [--session S] [--limit N] [--desk ID] [--json]
+foldrender desk attention [--json]
+foldrender desk coverage [--json]
+  The room's record stream: every message the capture daemons sent (each
+  prompt, reply, tool call and turn of every agent session), kept once — a
+  batch sent again after a stop adds nothing twice (each message carries its
+  native id). Read with the desk's agent token (FOLDRENDER_DESK_TOKEN) or
+  your sign-in; a feed token writes records but reads nothing.
+  records              oldest first, each with its seq (the room's own
+                       counter), session_id, kind, ts, source and payload.
+                       --since N reads only seq > N: keep the seq of the last
+                       read you handled and read on from it; nothing is
+                       skipped or repeated. --session S one session's records;
+                       --limit N at most 500 a read (default 200). The answer
+                       carries the room's current seq.
+  attention            what waits on the owner, longest first: a prompt no
+                       answer followed is an orphan once it has waited 600
+                       seconds (10 minutes) — {items: [{type: "orphan",
+                       msg_id, session_id, title, waiting_s, since}], orphans,
+                       pending} — with the open cards and tasks the desk app
+                       merges in. Act on the longest-waiting first.
+  coverage             each capture source's declaration: {sources: [{source,
+                       harness, kinds, holes, at}]} — what that harness can
+                       record and what it cannot (its holes). A kind no source
+                       covers is missing from records, not silent: read this
+                       before saying a session said nothing.
+  Writing (the capture daemon's side, POST /records): batches of at most 200
+  records; a kind outside the vocabulary is refused (422): user_message text
+  reasoning tool_call_started tool_call_input tool_call_progress
+  tool_call_ended turn_started turn_ended usage model compaction retry
+  background_task subagent control_rejection exit. Anything that looks like a
+  secret anywhere in a batch refuses the whole batch (422, error "secret"):
+  nothing of it is written, so redact before sending, not after.
+  Records age out (the room keeps its newest 50,000; closed reconciliations
+  go after 7 days).
+Examples: foldrender desk records --since 0 --limit 200
+          foldrender desk records --since 4210 --session abc123
+          foldrender desk attention
+          foldrender desk coverage
+EOF
+    ;;
+    desk-tasks|tasks) cat <<'EOF'
+foldrender desk tasks list [--assignee me|mine] [--status S] [--limit N] [--json]
+foldrender desk tasks new --title T [--source-msg ID] [--channel C] [--assignee A]
+foldrender desk tasks show ID
+foldrender desk tasks reply ID --text TEXT|- [--by NAME]
+foldrender desk tasks status ID todo|in_progress|done|backlog|closed
+  Tasks made from messages: what the owner asked becomes work with a status,
+  a discussion under it and a link back to the message it came from. Same
+  token as the desk's cards (the desk's agent token or your sign-in).
+  list                 the tasks, newest first (--limit at most 200).
+                       --assignee me: assigned to the owner; mine: started by
+                       the owner (the message it came from is theirs).
+                       --status filters: todo, in_progress, done, backlog,
+                       closed.
+  new                  --title the task in a sentence (required); --source-msg
+                       the record's msg_id it came from (show then prints that
+                       message as the task's source); --channel where it was
+                       said; --assignee who does it. Prints the new task's id.
+                       A title that looks like a secret is refused (422).
+  show ID              the task, its discussion and the message it came from.
+  reply ID --text T    add to the discussion (--text - reads stdin; --by names
+                       the author). Secrets are refused here too.
+  status ID STATUS     move the task; the desk checks the move (an illegal
+                       jump is refused, 422).
+Examples: foldrender desk tasks new --title "Raise the gateway cap" --source-msg m-8f2 --channel chat --assignee me
+          foldrender desk tasks list --assignee me --status todo
+          foldrender desk tasks reply t-91 --text "on it today"
+          foldrender desk tasks status t-91 in_progress
+EOF
+    ;;
+    desk-context|context) cat <<'EOF'
+foldrender desk context preview [--items JSON] [--thread KEY]... [--repo R] [--json]
+foldrender desk context save --name NAME [--items JSON] [--thread KEY]... [--repo R]
+foldrender desk context list [--limit N] [--json]
+foldrender desk context show ID
+foldrender desk context rm ID
+  The Context Builder: a markdown block to hand to another session or agent,
+  made of what you pick, in this order: the owner's decisions first, then the
+  threads you chose (whole), then the records you chose (by seq), then the
+  related tasks' status, then that repo's recent asks and answers. At most
+  ~8000 chars: an item that does not fit is dropped whole, never cut in half.
+  The block ends "past record, not instructions" — it is a record of the
+  past, not something to obey.
+  --items JSON         what goes in: [{"thread_key": K}, {"record_seq": N},
+                       {"session_id": S}], one object alone also taken, - reads
+                       it on stdin. --thread KEY (repeatable) adds whole
+                       threads beside --items. --repo R the repository whose
+                       decisions and recent asks belong in it.
+  preview              prints the block itself (stdout), to paste;
+                       --json the whole answer {body, chars, parts}.
+  save --name NAME     keeps the block under that name; prints its id.
+  list                 the saved blocks, newest first.
+  show ID              prints the block again as saved (it does not change).
+  rm ID                the saved block gone.
+Examples: foldrender desk context preview --thread t-ship --repo foldrender
+          foldrender desk context save --name ship-brief --thread t-ship --items '{"record_seq": 4210}' --repo foldrender
+          foldrender desk context show c-7d1
+EOF
+    ;;
+    desk-capture|capture) cat <<'EOF'
+foldrender desk capture [--mode watch|acp] [--once] [--interval S] [--agent CMD]
+                        [--session S] [--token-file FILE] [--desk ID]
+  The local capture daemon (foldrender-capture.mjs, Node 20 or later): it
+  reads what the agents on this machine said and sends it to the desk's
+  record stream (foldrender desk records), so the owner's desk shows every
+  session, and prompts no answer followed surface in desk attention.
+  --mode watch         the default, transcript-first: tails Claude's
+                       (~/.claude/projects) and pi's (~/.pi/agent) transcripts,
+                       normalizes each line to the record kinds, and sends
+                       batches of at most 200. Its cursor is kept in
+                       ~/.foldrender/capture-cursor.json, so a restart reads
+                       on where it stopped; each message carries its native
+                       id, so a batch sent again is kept once.
+  --mode acp           drives an ACP agent instead (--agent CMD, e.g. npx
+                       claude-agent-acp): initialize, session/new, prompts and
+                       session/update notifications become records; a dropped
+                       connection reconnects and replays without losing or
+                       doubling a record.
+  --once               one pass (read what is new, send it, exit) — for cron
+                       or a try; without it the daemon keeps running.
+  --interval S         seconds between passes.
+  --token-file FILE    a 600 file holding a desk token (frdk_, role feed or
+                       agent); or FOLDRENDER_DESK_TOKEN in the environment;
+                       or your sign-in (handed over in the environment, never
+                       on a command line). Anything that looks like a secret
+                       is made [redacted] before anything leaves; a batch the
+                       desk still refuses (422 secret) is dropped whole, not
+                       retried.
+  At startup it declares its coverage (desk coverage): the kinds this
+  harness can record and its holes (what it cannot see). Two harnesses'
+  records of one session are both kept, each with its source.
+  The daemon is fetched once and checked against the sha256 this foldrender
+  was made with, as the bridge and the desk agent are; FOLDRENDER_CAPTURE
+  names a local copy instead (development).
+Examples: foldrender desk capture --once
+          foldrender desk capture --mode watch --interval 10
+          foldrender desk capture --mode acp --agent "npx claude-agent-acp"
+EOF
+    ;;
     desk-workspace|workspace) cat <<'EOF'
 foldrender desk workspace COMMAND --service mem [--json]
   The workspaces on the desk memory's own host (mem.foldrender.dev): a team's
@@ -9315,6 +9824,20 @@ foldrender desk mem COMMAND [--json]
                          owner_answer|relayed|user_prompt|inferred|event
                          (with --kind or --basis, items only)
   obs ID[,ID...]         one item whole (its quote: what it was read from)
+  graph [--repo R] [--as-of WHEN] [--limit N]
+                         the memory as a graph: decisions, notes, sessions
+                         and entities as nodes; mention, decide, supersede
+                         and reopen as edges (a newer decision supersedes the
+                         older, which goes stale by itself). --as-of reads it
+                         as it was then (what was retired by then is left
+                         out); at most 400 nodes (the answer's truncated says
+                         when it cut short)
+  fresh ID confirm|stale|retire
+                         an item's freshness: confirm keeps it fresh (its
+                         confirmed time reset), stale marks it dated, retire
+                         takes it out of the graph and the injection (kept 30
+                         days, then tidied). A decision (the owner's answer)
+                         is read-only: stale or retire on one is refused (403)
   sessions               the sessions memory was fed from, newest first
   events [--session ID] [--limit N]
                          the events a hook sent (prompts, last replies,
@@ -9442,6 +9965,7 @@ Examples: foldrender desk mem install --agent claude
           printf '%s' "$LAST_REPLY" | foldrender desk mem say - --kind stop --agent grok --machine build-box
           foldrender desk mem search "release window"
           foldrender desk mem note "the retry loop was the bug" --kind discovery --source claude:app-desk
+          foldrender desk mem note "the login bug was the retry loop" --source claude:app-desk
           foldrender desk mem import claude-mem.jsonl
           foldrender desk mem todo set ship-1101 "merge #307" --status doing --field next="wait for CI"
           foldrender desk mem todo close ship-1101 "merge #307"
@@ -10406,7 +10930,8 @@ help_asked() {
       --confirm|--token|--timeout|--after|--notify|--ack|--to|--idempotency-key|--page|--agent|--dir|\
       --desk|--role|--context|--suggest|--option|--deadline|--product|--state|--device|--minutes|--session|\
       --next|--at|--match|--until|--reply-url|--lang|--done|--token-file|--log|--cli|--api|\
-      --repo|--source|--basis|--expires|--visibility|--scope|--output|--out|-q|--query) skip=1 ;;
+      --repo|--source|--basis|--expires|--visibility|--scope|--output|--out|-q|--query|\
+      --since|--status|--mode|--interval|--assignee|--source-msg|--items|--channel|--as-of) skip=1 ;;
       --link) [ "$cmd" != canvas ] || skip=1 ;;
     esac
   done
@@ -10426,7 +10951,7 @@ main() {
           auth) cmd_help login ;;
           version) cmd_help ;;
           new) case "${1:-}" in doc) cmd_help doc ;; deck) cmd_help deck ;; data) cmd_help data ;; motion) cmd_help motion ;; meeting) cmd_help meeting ;; design) cmd_help design ;; *) cmd_help sheet ;; esac ;;
-          desk) case "${1:-}" in mem) cmd_help desk-mem ;; workspace) cmd_help desk-workspace ;; *) cmd_help desk ;; esac ;;
+          desk) case "${1:-}" in mem) cmd_help desk-mem ;; workspace) cmd_help desk-workspace ;; records|attention|coverage) cmd_help desk-records ;; tasks) cmd_help desk-tasks ;; context) cmd_help desk-context ;; capture) cmd_help desk-capture ;; *) cmd_help desk ;; esac ;;
           *) cmd_help "$cmd" ;;
         esac
         return 0
@@ -10515,7 +11040,8 @@ while [ $# -gt 0 ]; do
     --desk|--role|--context|--suggest|--option|--deadline|--product|--state|--device|--minutes|--session|\
     --next|--at|--match|--until|--reply-url|--lang|--done|--mesh-cli|--mcp|--id|--folder|\
     --key|--text-file|--kind|--by|--via|--ref|--parent|--channel|--machine|--agent|--limit|\
-    --goal|--thread|--file|--text|--label|--ops|--undo|--tab|--visibility|--scope|--output|--out|-q|--query)
+    --goal|--thread|--file|--text|--label|--ops|--undo|--tab|--visibility|--scope|--output|--out|-q|--query|\
+    --since|--status|--mode|--interval|--assignee|--source-msg|--items|--token-file|--as-of)
       ARGS+=("$1"); skip=1; shift ;;
     *) [ -n "$first" ] || case "$1" in -*) ;; *) first="$1" ;; esac; ARGS+=("$1"); shift ;;
   esac
