@@ -37,7 +37,7 @@
 
 export LC_ALL=C
 
-FR_CLI_VERSION=0.35.0
+FR_CLI_VERSION=0.36.0
 # The bridge `foldrender bridge` runs (foldrender-bridge.mjs; each released one
 # is served at install/bridge/<its sha256>.mjs): the sha256 of the one this
 # version was made with. A bridge that does not match is not run.
@@ -45,7 +45,7 @@ FR_BRIDGE_SHA256=6b2f5fce09c4c31309dcc2825f3e4d9711cff642fe1e49eb018d636c4d81e05
 # The desk agent `foldrender desk agent` runs (foldrender-desk-agent.mjs; each
 # released one is served at install/desk-agent/<its sha256>.mjs), pinned as
 # the bridge is.
-FR_DESK_AGENT_SHA256=5f419295b54fbe20f154811b9062cc8ff1c5afbdad27bf83f1bc480895ad92d2
+FR_DESK_AGENT_SHA256=c5b6ff69b1856746468da229eda56ca69df02a097f1579d07666d6a2ee1324f3
 # The capture daemon `foldrender desk capture` runs (foldrender-capture.mjs;
 # each released one is served at install/capture/<its sha256>.mjs), pinned as
 # the bridge and the desk agent are. FOLDRENDER_CAPTURE names a local copy
@@ -6517,7 +6517,7 @@ mem_fail() {
 
 cmd_desk_mem() {
   case "${1:-}" in --help|-h|help) cmd_help desk-mem; return 0 ;; esac
-  local sub="${1:-status}" mode=text a q="" limit="" kind="" basis="" repo="" file="" key="" text="" source="" by="" via="" at="" ref="" session="" agent="" machine="" expires="" asof=""
+  local sub="${1:-status}" mode=text a q="" limit="" kind="" basis="" repo="" file="" key="" text="" source="" by="" via="" at="" ref="" session="" agent="" machine="" expires="" asof="" before="" sprefix="" bdays="" pause=""
   [ $# -eq 0 ] || shift
   [ "$sub" != install ] || { cmd_desk_mem_install "$@"; return; }
   [ "$sub" != todo ] || { cmd_desk_mem_todo "$@"; return; }
@@ -6537,6 +6537,11 @@ cmd_desk_mem() {
       --via) need $# "$1"; via="$2"; shift 2 ;;
       --at) need $# "$1"; at="$(desk_when "$2")"; shift 2 ;;
       --as-of) need $# "$1"; asof="$(desk_when "$2")"; shift 2 ;;
+      --before) need $# "$1"; before="$2"; shift 2 ;;
+      --source-prefix) need $# "$1"; sprefix="$2"; shift 2 ;;
+      --before-days) need $# "$1"; bdays="$2"; shift 2 ;;
+      --on) pause=on; shift ;;
+      --off) pause=off; shift ;;
       --ref) need $# "$1"; ref="$2"; shift 2 ;;
       --session) need $# "$1"; session="$2"; shift 2 ;;
       --agent) need $# "$1"; agent="$2"; shift 2 ;;
@@ -6556,6 +6561,11 @@ cmd_desk_mem() {
       [ "${STATUS#2}" != "$STATUS" ] || mem_fail
       [ "$mode" = json ] && { cat "$TMP/body"; printf '\n'; return 0; }
       cat "$TMP/body"; printf '\n'
+      # The summarizer's pause and its age window, when the server reports them.
+      local sp sa
+      sp="$(json_get raw sum_paused 2>/dev/null || true)"
+      sa="$(json_get raw sum_age_days 2>/dev/null || true)"
+      [ -z "$sp" ] || printf 'summarizer: %s%s\n' "$([ "$sp" = true ] && printf paused || printf running)" "${sa:+ (unconfirmed sums retire after $sa days)}"
       ;;
     inject)
       q=""; [ -z "$repo" ] || q="?repo=$(urlencode "$repo")"
@@ -6704,6 +6714,53 @@ cmd_desk_mem() {
       [ "${STATUS#2}" != "$STATUS" ] || mem_fail
       cat "$TMP/body"; printf '\n'
       ;;
+    overview)
+      # The curated list (state, not a flat feed): your decisions first (a
+      # superseded one still shown, marked), then the agents' fresh highlights,
+      # then the summarizer's sum:* stream folded to a count and its newest few.
+      local qs=""
+      [ -z "$repo" ] || qs="?repo=$(urlencode "$repo")"
+      api GET "/api/desk/mem/overview$qs" -H "$(desk_auth)"
+      [ "${STATUS#2}" != "$STATUS" ] || mem_fail
+      [ "$mode" = json ] && { cat "$TMP/body"; printf '\n'; return 0; }
+      mem_overview_text
+      ;;
+    changes)
+      # Time as a stream of change events (not items with dates): decide,
+      # supersede, confirm, stale, retire, write, summary; newest first.
+      # --before MS reads on from an earlier read's oldest at.
+      kind="${kind:-all}"
+      case "$kind" in all|decision|retire|summary) ;; *) die 2 "desk mem changes --kind all|decision|retire|summary" ;; esac
+      if [ -n "$before" ]; then case "$before" in *[!0-9]*) die 2 "--before is a time in milliseconds (an earlier change's at)" ;; esac; fi
+      local qs="?kind=$kind"
+      [ -z "$limit" ] || qs="$qs&limit=$(urlencode "$limit")"
+      [ -z "$before" ] || qs="$qs&before=$before"
+      api GET "/api/desk/mem/changes$qs" -H "$(desk_auth)"
+      [ "${STATUS#2}" != "$STATUS" ] || mem_fail
+      [ "$mode" = json ] && { cat "$TMP/body"; printf '\n'; return 0; }
+      mem_changes_text
+      ;;
+    retire-bulk)
+      # Governance (a write): retire many at once, by default the summarizer's
+      # sum:* items older than 30 days. Your decisions are never bulk-retired.
+      sprefix="${sprefix:-sum:}"
+      bdays="${bdays:-30}"
+      case "$bdays" in ''|*[!0-9]*) die 2 "--before-days is a number of days (1..3650)" ;; esac
+      printf '{"source_prefix":%s,"before_days":%s%s}' "$(json_arg "$sprefix")" "$bdays" "$(mem_opt kind "$kind")" > "$TMP/req"
+      api POST "/api/desk/mem/obs/retire-bulk" -H "$(desk_auth)" -H "Content-Type: application/json" --data-binary "@$TMP/req"
+      [ "${STATUS#2}" != "$STATUS" ] || mem_fail
+      [ "$mode" = json ] && { cat "$TMP/body"; printf '\n'; return 0; }
+      printf 'retired: %s\n' "$(sed -n 's/.*"retired":\([0-9]*\).*/\1/p' "$TMP/body")"
+      ;;
+    sum-pause)
+      # The desk's summarizer, paused or resumed (the owner's sign-in).
+      case "$pause" in on|off) ;; *) die 2 "desk mem sum-pause --on|--off" ;; esac
+      printf '{"on":%s}' "$([ "$pause" = on ] && printf true || printf false)" > "$TMP/req"
+      api POST "/api/desk/mem/sum/pause" -H "$(desk_auth)" -H "Content-Type: application/json" --data-binary "@$TMP/req"
+      [ "${STATUS#2}" != "$STATUS" ] || mem_fail
+      [ "$mode" = json ] && { cat "$TMP/body"; printf '\n'; return 0; }
+      if [ "$pause" = on ]; then printf 'summarizer paused (no new summaries; the kept ones stay)\n'; else printf 'summarizer resumed\n'; fi
+      ;;
     fresh)
       # An item's freshness: confirm keeps it fresh (and resets its confirmed
       # time), stale marks it dated, retire takes it out of the graph and the
@@ -6725,6 +6782,91 @@ cmd_desk_mem() {
       ;;
     *) die 2 "unknown desk mem command: $sub (foldrender help desk-mem)" ;;
   esac
+}
+
+# mem_when_ms MS: a time in milliseconds as an ISO UTC minute, for the change
+# stream's lines (BSD date first, GNU's beside it; the raw number when neither).
+mem_when_ms() {
+  local s out
+  s=$(( $1 / 1000 ))
+  out="$(date -u -r "$s" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" ||
+    out="$(date -u -d "@$s" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || out="$1"
+  printf '%s' "$out"
+}
+
+# mem_obs_line FILE: one kept item (an obs JSON object in FILE) as one line:
+# its id, where it came from (provenance you|sum|agent), its kind and its text
+# on one line; a stale decision says it was superseded.
+mem_obs_line() {
+  local id prov kind text stale
+  id="$(json_get raw id 2>/dev/null "$1" || true)"
+  prov="$(json_get str provenance 2>/dev/null "$1" || true)"
+  kind="$(json_get str kind 2>/dev/null "$1" || true)"
+  text="$(json_get str text 2>/dev/null "$1" || true)"
+  text="$(printf '%s' "$text" | tr '\n\t' '  ' | cut -c1-160)"
+  stale=""
+  [ "$(json_get str fresh_state 2>/dev/null "$1" || true)" != stale ] || stale=" (superseded)"
+  printf '  #%s [%s] %s: %s%s\n' "$id" "${prov:-agent}" "$kind" "$text" "$stale"
+}
+
+# mem_overview_text: the overview answer as the curated list: your decisions,
+# the agents' fresh highlights, the summarizer's stream folded to its count
+# and newest few, then the counts (what desk mem status counts whole).
+mem_overview_text() {
+  local obj n
+  n="$(json_get len decisions 2>/dev/null || echo 0)"
+  printf 'your decisions (%s):\n' "$n"
+  json_get items decisions 2>/dev/null | while IFS= read -r obj; do
+    [ -n "$obj" ] || continue
+    printf '%s\n' "$obj" > "$TMP/mem.obs"
+    mem_obs_line "$TMP/mem.obs"
+  done
+  n="$(json_get len highlights 2>/dev/null || echo 0)"
+  printf 'fresh highlights (%s):\n' "$n"
+  json_get items highlights 2>/dev/null | while IFS= read -r obj; do
+    [ -n "$obj" ] || continue
+    printf '%s\n' "$obj" > "$TMP/mem.obs"
+    mem_obs_line "$TMP/mem.obs"
+  done
+  if json_get raw summaries 2>/dev/null > "$TMP/mem.sums"; then
+    n="$(json_get raw count 2>/dev/null "$TMP/mem.sums" || echo 0)"
+    printf 'agent summaries: %s kept (folded; desk mem search reads them, desk mem retire-bulk retires the old)\n' "$n"
+    json_get items recent 2>/dev/null "$TMP/mem.sums" | while IFS= read -r obj; do
+      [ -n "$obj" ] || continue
+      printf '%s\n' "$obj" > "$TMP/mem.obs"
+      mem_obs_line "$TMP/mem.obs"
+    done
+  fi
+  if json_get raw counts 2>/dev/null > "$TMP/mem.counts"; then
+    printf 'counts: decisions %s, highlights %s, summaries %s, retired %s\n' \
+      "$(json_get raw decisions 2>/dev/null "$TMP/mem.counts" || echo 0)" \
+      "$(json_get raw highlights 2>/dev/null "$TMP/mem.counts" || echo 0)" \
+      "$(json_get raw summaries 2>/dev/null "$TMP/mem.counts" || echo 0)" \
+      "$(json_get raw retired 2>/dev/null "$TMP/mem.counts" || echo 0)"
+  fi
+}
+
+# mem_changes_text: the change stream as one line an event: when, the verb
+# (decide, supersede, confirm, stale, retire, write, summary), where it came
+# from and what it says; "more: --before MS" when the answer cut short.
+mem_changes_text() {
+  local obj last="" at verb prov text cause
+  json_get items changes 2>/dev/null | while IFS= read -r obj; do
+    [ -n "$obj" ] || continue
+    printf '%s\n' "$obj" > "$TMP/mem.chg"
+    at="$(json_get raw at 2>/dev/null "$TMP/mem.chg" || true)"
+    verb="$(json_get str verb 2>/dev/null "$TMP/mem.chg" || true)"
+    prov="$(json_get str provenance 2>/dev/null "$TMP/mem.chg" || true)"
+    text="$(json_get str text 2>/dev/null "$TMP/mem.chg" || true)"
+    text="$(printf '%s' "$text" | tr '\n\t' '  ' | cut -c1-160)"
+    cause="$(json_get str cause 2>/dev/null "$TMP/mem.chg" || true)"
+    printf '%s  %-9s [%s] %s%s\n' "$(mem_when_ms "${at:-0}")" "$verb" "${prov:-agent}" "$text" "${cause:+ (cause: $cause)}"
+    printf '%s\n' "$at" > "$TMP/mem.last"
+  done
+  if [ "$(json_get raw truncated 2>/dev/null || true)" = true ]; then
+    last="$(tail -n 1 "$TMP/mem.last" 2>/dev/null || true)"
+    printf 'more: --before %s reads on\n' "${last:-MS}"
+  fi
 }
 
 # The repository this command runs in, as the memory hook names it (its
@@ -9976,7 +10118,33 @@ foldrender desk mem COMMAND [--json]
   status                 how much is kept (sessions, events, obs) and
                          written today; summarize (off, on or not_set_up),
                          summaries, sums_today, sum_tokens_today, sum_due and
-                         the last one's result (sum_last)
+                         the last one's result (sum_last); sum_paused (the
+                         summarizer held by sum-pause) and sum_age_days (after
+                         that many days an unconfirmed summary retires itself)
+  overview [--repo R]    the curated list (state, not a flat feed): your
+                         decisions first (a superseded one still shown, marked),
+                         then the agents' fresh highlights, then the
+                         summarizer's stream folded to its count and newest
+                         few, and the counts of each and of the retired. Every
+                         item says where it came from (provenance): you (your
+                         own answer), sum (the summarizer), agent (an agent's
+                         note, discovery, change or ask)
+  changes [--kind all|decision|retire|summary] [--limit N] [--before MS]
+                         the memory as a stream of change events, newest
+                         first: decide, supersede, confirm, stale, retire,
+                         write, summary. all (the default) hides the summary
+                         writes; decision keeps decide and supersede only,
+                         retire the retirements, summary the summaries.
+                         --before MS reads only events older than that time
+                         (the last line's at, to read on); at most 200 a read
+  retire-bulk [--source-prefix P] [--before-days N] [--kind K]
+                         retire many at once (a write): by default the
+                         summarizer's items (source sum:) older than 30 days
+                         (--before-days 1..3650). Your decisions are never
+                         bulk-retired. Prints how many were retired
+  sum-pause --on|--off   the desk's summarizer: --on pauses it (no new
+                         summaries; the kept ones stay), --off resumes it.
+                         Your sign-in only (an agent token is refused, 403)
   inject [--repo R]      what a session is handed as it starts: your
                          decisions first, then the agents' open to-do lists
                          in repository R, then the latest summaries (when
@@ -9999,13 +10167,13 @@ foldrender desk mem COMMAND [--json]
                          never kept
   obs ID[,ID...]         one item whole (its quote: what it was read from)
   graph [--repo R] [--as-of WHEN] [--limit N]
-                         the memory as a graph: decisions, notes, sessions
-                         and entities as nodes; mention, decide, supersede
-                         and reopen as edges (a newer decision supersedes the
-                         older, which goes stale by itself). --as-of reads it
-                         as it was then (what was retired by then is left
-                         out); at most 400 nodes (the answer's truncated says
-                         when it cut short)
+                         the memory as a graph of relations: decisions, notes,
+                         sessions and entities as nodes; mention, decide,
+                         supersede and reopen as edges (a newer decision
+                         supersedes the older, which goes stale by itself).
+                         --as-of reads it as it was then (what was retired by
+                         then is left out); at most 400 nodes (the answer's
+                         truncated says when it cut short)
   fresh ID confirm|stale|retire
                          an item's freshness: confirm keeps it fresh (its
                          confirmed time reset), stale marks it dated, retire
@@ -10139,9 +10307,16 @@ foldrender desk mem COMMAND [--json]
   basis inferred, source sum:SESSION. A decision it reports is kept as a
   note, one it calls sensitive not at all, and what it wrote is masked for
   secrets again. Its calls and tokens are capped per day; nothing you run
-  calls it, and nothing here calls a model when it is off.
+  calls it, and nothing here calls a model when it is off. sum-pause --on
+  holds it (status says sum_paused); an unconfirmed summary retires itself
+  after sum_age_days days (14 by default), and retire-bulk retires the old
+  ones in one write.
 Examples: foldrender desk mem install --agent claude
           foldrender desk mem inject --repo foldrender
+          foldrender desk mem overview --repo foldrender
+          foldrender desk mem changes --kind decision --limit 50
+          foldrender desk mem retire-bulk --source-prefix sum: --before-days 30
+          foldrender desk mem sum-pause --on
           printf '%s' "$LAST_REPLY" | foldrender desk mem say - --kind stop --agent grok --machine build-box
           foldrender desk mem search "release window"
           foldrender desk mem note "the retry loop was the bug" --kind discovery --source claude:app-desk
@@ -11365,6 +11540,7 @@ help_asked() {
       --desk|--role|--context|--suggest|--option|--deadline|--product|--state|--device|--minutes|--session|\
       --next|--at|--match|--until|--reply-url|--lang|--done|--token-file|--log|--cli|--api|\
       --repo|--source|--basis|--expires|--visibility|--scope|--output|--out|-q|--query|\
+      --kind|--before|--source-prefix|--before-days|\
       --since|--status|--mode|--interval|--assignee|--source-msg|--items|--channel|--as-of) skip=1 ;;
       --link) [ "$cmd" != canvas ] || skip=1 ;;
     esac
@@ -11475,7 +11651,8 @@ while [ $# -gt 0 ]; do
     --next|--at|--match|--until|--reply-url|--lang|--done|--mesh-cli|--mcp|--id|--folder|\
     --key|--text-file|--kind|--by|--via|--ref|--parent|--channel|--machine|--agent|--limit|\
     --goal|--thread|--file|--text|--label|--ops|--undo|--tab|--visibility|--scope|--output|--out|-q|--query|\
-    --since|--status|--mode|--interval|--assignee|--source-msg|--items|--token-file|--as-of)
+    --since|--status|--mode|--interval|--assignee|--source-msg|--items|--token-file|--as-of|\
+    --before|--source-prefix|--before-days)
       ARGS+=("$1"); skip=1; shift ;;
     *) [ -n "$first" ] || case "$1" in -*) ;; *) first="$1" ;; esac; ARGS+=("$1"); shift ;;
   esac
