@@ -37,7 +37,7 @@
 
 export LC_ALL=C
 
-FR_CLI_VERSION=0.36.0
+FR_CLI_VERSION=0.36.1
 # The bridge `foldrender bridge` runs (foldrender-bridge.mjs; each released one
 # is served at install/bridge/<its sha256>.mjs): the sha256 of the one this
 # version was made with. A bridge that does not match is not run.
@@ -45,7 +45,7 @@ FR_BRIDGE_SHA256=6b2f5fce09c4c31309dcc2825f3e4d9711cff642fe1e49eb018d636c4d81e05
 # The desk agent `foldrender desk agent` runs (foldrender-desk-agent.mjs; each
 # released one is served at install/desk-agent/<its sha256>.mjs), pinned as
 # the bridge is.
-FR_DESK_AGENT_SHA256=c5b6ff69b1856746468da229eda56ca69df02a097f1579d07666d6a2ee1324f3
+FR_DESK_AGENT_SHA256=758434b23403b26fdadf20d7d8bc72a947b2f32bf6c04fd5fd5446ac67444d58
 # The capture daemon `foldrender desk capture` runs (foldrender-capture.mjs;
 # each released one is served at install/capture/<its sha256>.mjs), pinned as
 # the bridge and the desk agent are. FOLDRENDER_CAPTURE names a local copy
@@ -5775,6 +5775,13 @@ cmd_desk() {
       [ -f "$file" ] || die 2 "no file $file"
       desk_api PUT "/feed/$source" -H "Content-Type: application/json" --data-binary "@$file"
       [ "${STATUS#2}" != "$STATUS" ] || desk_fail
+      # 204: the same snapshot, byte for byte, as the source's last one; the
+      # desk recorded the report and read and wrote nothing else.
+      if [ "$STATUS" = 204 ]; then
+        [ "$mode" = json ] && { printf '{"source":%s,"unchanged":true}\n' "$(json_arg "$source")"; return 0; }
+        printf 'feed %s: unchanged (the same snapshot as its last one)\n' "$source"
+        return 0
+      fi
       [ "$mode" = json ] && { cat "$TMP/body"; printf '\n'; return 0; }
       printf 'feed %s: %s things, %s changed, %s removed\n' "$source" "$(sed -n 's/.*"items":\([0-9]*\).*/\1/p' "$TMP/body")" "$(sed -n 's/.*"changed":\([0-9]*\).*/\1/p' "$TMP/body")" "$(sed -n 's/.*"removed":\([0-9]*\).*/\1/p' "$TMP/body")"
       ;;
@@ -9607,7 +9614,11 @@ foldrender thread COMMAND [--json]
                        thread|reply|link, ...}) and its record of the sessions
                        it started ({machine, name, kind, at, closed}); 100 lines
                        a request, safe to run again (nothing is added twice, and
-                       20 lines already there cost what one new line does). An
+                       20 lines already there cost what one new line does). The
+                       desk takes 10 requests a minute (1,000 lines): past that
+                       it answers 429 with a wait, and the command waits and
+                       sends the part again. The desk keeps the newest 3,000
+                       sessions of the record: an older line is unchanged. An
                        import writes about 2,500 thread lines a day at most
                        (half of an account's share): past that it stops, exit
                        4, says how many lines are still to go, and the same
@@ -9738,7 +9749,10 @@ foldrender desk COMMAND [--desk ID] [--json]
                        latency_ms?, via?, bytes?}. Keep a body to what changes
                        with its state: a field that changes every snapshot
                        (an age, a last-seen time) rewrites the row each time
-                       and spends the desk's writes for the day
+                       and spends the desk's writes for the day. The same
+                       file again, byte for byte, prints "unchanged": the
+                       desk records the report (the page shows the feed as
+                       heard from) and reads and writes nothing else
   ls                   the desk as text (also: foldrender read desk, your
                        own desk wherever it is; FOLDRENDER_DESK names another)
   inbox [--all] [--after ID]
